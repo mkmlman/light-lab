@@ -21,7 +21,6 @@ const SHUTTER_LABELS = ["1/2000 s", "1/1000 s", "1/500 s", "1/250 s", "1/125 s",
 const SHUTTER_SHORT = ["1/2000", "1/1000", "1/500", "1/250", "1/125", "1/60", "1/30", "1/15", "1/8", "1/4", "1/2", "1"]
 const APER_LABELS = ["f/1.4", "f/2", "f/2.8", "f/4", "f/5.6", "f/8", "f/11", "f/16", "f/22"]
 const ZONES = ["her", "lanterns", "skyline"] as const
-const ZONE_FOCUS = ["her", "the lanterns", "the skyline"] as const
 
 type Idx = { fl: number; ap: number; sh: number; iso: number }
 type IdxKey = "ap" | "sh" | "iso"
@@ -32,7 +31,6 @@ const LOCK_NAMES: Record<IdxKey, string> = { ap: "aperture", sh: "shutter", iso:
 const NO_LOCKS: Locks = { ap: false, sh: false, iso: false }
 
 const DEFAULT_IDX: Idx = { fl: 3, ap: 2, sh: 4, iso: 4 } // 50mm · f/2.8 · 1/125 · ISO 1600
-const MELT_IDX: Idx = { fl: 5, ap: 0, sh: 3, iso: 3 } // 135mm · f/1.4 · 1/250 · ISO 800
 
 type Recipe = { id: string; name: string; note: string; idx: Idx; zone: number }
 const RECIPES: Recipe[] = [
@@ -757,23 +755,6 @@ function App() {
     startTween(rec.idx)
   }, [setLocksBoth, setZoneSafe, startTween, syncMoment])
 
-  /** Scene actions set their keys and let the rest of the triangle rebalance. */
-  const sceneBalance = useCallback((patch: Partial<Idx>, fixed: Partial<Record<IdxKey, boolean>>, zoneChoice?: number) => {
-    setLocksBoth(NO_LOCKS)
-    if (zoneChoice !== undefined) setZoneSafe(zoneChoice)
-    const base: Idx = { ...idxRef.current, ...patch }
-    startTween(balanceIdx(base, fixed))
-  }, [setLocksBoth, setZoneSafe, startTween])
-
-  const freezeHer = useCallback(() => sceneBalance({ sh: 3 }, { sh: true }, 0), [sceneBalance])
-  const blurHer = useCallback(() => sceneBalance({ sh: 8, iso: 0 }, { sh: true, iso: true }, 0), [sceneBalance])
-  const showStreet = useCallback(() => loadRecipe(RECIPES[1]!), [loadRecipe])
-  const meltStreet = useCallback(() => { setLocksBoth(NO_LOCKS); setZoneSafe(0); startTween(MELT_IDX) }, [setLocksBoth, setZoneSafe, startTween])
-  const grainAction = useCallback(() => {
-    const add = idxRef.current.iso > 0
-    sceneBalance(add ? { iso: 0 } : { iso: 6 }, { iso: true })
-  }, [sceneBalance])
-
   const toggleLive = useCallback(() => {
     if (liveRef.current) {
       liveRef.current = false
@@ -872,10 +853,6 @@ function App() {
     commitIdx(DEFAULT_IDX)
     dirtyRef.current = true
   }, [commitIdx, setLocksBoth, setZoneSafe, syncMoment])
-
-  const widenOrTighten = useCallback(() => {
-    change({ fl: idxRef.current.fl === 1 ? 4 : 1 })
-  }, [change])
 
   // Guided tour plumbing: the current step runs once, then advances on a timer.
   tourRef.current = tour
@@ -1063,7 +1040,6 @@ function App() {
   const evText = fmtEv(r.ev)
   const locksOn = IDX_KEYS.filter(k => locks[k])
   const allLocked = locksOn.length === 3
-  const nextZone = ZONES[(zone + 1) % 3]!
 
   let lockNote: string
   if (allLocked) lockNote = "All three are locked — nothing can move to balance exposure. Unlock one."
@@ -1076,71 +1052,6 @@ function App() {
   const maxHist = Math.max(1, ...hist)
   const needle = clamp((r.ev + 3) / 6, 0, 1)
   const maxBlur = Math.max(r.herBlur, r.lanternBlur, r.skyBlur)
-
-  // Live camera notes for the six craft cards.
-  let lightNote: string
-  if (tone === "ok") {
-    lightNote = `${APER_LABELS[i.ap]} at ${SHUTTER_LABELS[i.sh]} and ISO ${ISOS[i.iso]} reads ${evText} — balanced. ${clip > 0.05 ? `${clip.toFixed(1)}% of pixels still clip.` : "Nothing clips."} Each control trades against the other two, so closing one lets another open.`
-  } else if (tone === "over") {
-    lightNote = `${APER_LABELS[i.ap]} at ${SHUTTER_LABELS[i.sh]} and ISO ${ISOS[i.iso]} reads ${evText} — too bright${clip > 0.05 ? `, and ${clip.toFixed(1)}% of pixels clip` : ""}. Stop down the aperture, shorten the shutter or drop the ISO until the meter returns toward 0.`
-  } else {
-    lightNote = `${APER_LABELS[i.ap]} at ${SHUTTER_LABELS[i.sh]} and ISO ${ISOS[i.iso]} reads ${evText} — too dark, and the blue shadows sink into grain. Open the aperture, lengthen the shutter or raise the ISO until the meter returns toward 0.`
-  }
-
-  const subjectNote = `${FOCALS[i.fl]} mm on full frame spans ${r.fov.toFixed(0)}° across the frame, and the camera stands ${r.dist.toFixed(1)} m back so she stays 62% of the frame height. ${FOCALS[i.fl] >= 85 ? "The long lens pulls the skyline in close and flattens the street behind her." : FOCALS[i.fl] <= 28 ? "The wide lens spreads the road and skyline around her, giving the place room." : "A middle focal length keeps her proportions and the street close to what your eye sees."}`
-
-  const spanTxt = r.dofSpan >= 999 ? "all the way to infinity" : `${r.dofNear.toFixed(1)} m to ${r.dofFar.toFixed(1)} m`
-  const focusNote = `Focused on ${ZONE_FOCUS[zone]} at ${fmtM(r.focusDist)}, the crisp zone runs ${spanTxt}. She is ${r.herBlur < 0.6 ? "sharp" : `soft, with a ${r.herBlur.toFixed(1)} px blur disc`}; lanterns sit at ${r.lanternBlur.toFixed(1)} px and the skyline at ${r.skyBlur.toFixed(1)} px.`
-
-  const compNote = `${r.fov.toFixed(0)}° fits across the frame. She stands on the left third, with the lantern line and skyline filling the rest. ${FOCALS[i.fl] >= 85 ? "A tight crop strips away context, so the background becomes pure colour and blur." : FOCALS[i.fl] <= 28 ? "A wide view adds foreground road and skyline, giving the frame room to breathe." : "The frame balances one figure against a wall of lights."}`
-
-  const moTxt = r.motion < 1 ? `${r.motion.toFixed(2)} px` : `${r.motion.toFixed(1)} px`
-  const momentNote = `At ${SHUTTER_LABELS[i.sh]} her 1.25 m/s stride smears ${moTxt} across the frame. ${r.motion < 0.6 ? "She is frozen mid-step." : r.motion < 3 ? "The stride holds, with just a trace of drag." : r.motion < 12 ? "Her edges begin to melt into the street." : "She dissolves into a ghost while the street stays still."}`
-
-  const grainTxt = ISOS[i.iso] <= 400 ? "barely visible" : ISOS[i.iso] <= 3200 ? "visible as texture in shadow and sky" : "heavy enough to soften quiet tones"
-  const colourNote = `ISO ${ISOS[i.iso]} leaves grain at σ ${r.grain.toFixed(3)} — ${grainTxt}. ${clip > 0.05 ? `${clip.toFixed(1)}% of pixels clip, flattening the brightest lanterns to white` : "No pixels clip, so every lantern keeps its warm colour"}. ${zone === 0 ? "The crimson umbrella anchors the cool blue street." : "With focus elsewhere, the crimson umbrella softens into the bokeh."}`
-
-  const cards: { n: string; title: string; lesson: string; note: string; actions: { label: string; run: () => void }[] }[] = [
-    {
-      n: "01", title: "light",
-      lesson: "Exposure is a three-way trade: aperture, shutter and ISO. A good exposure keeps colour in the lanterns and detail in the blue shadows — the meter should sit near 0 EV.",
-      note: lightNote,
-      actions: [{ label: "balance exposure", run: balanceExposure }],
-    },
-    {
-      n: "02", title: "subject",
-      lesson: "Find the one thing the picture is about, then make everything else support it. Focal length and framing decide how large she sits and how much of the street stays in frame.",
-      note: subjectNote,
-      actions: [{ label: "show the street", run: showStreet }, { label: "melt the street", run: meltStreet }],
-    },
-    {
-      n: "03", title: "focus",
-      lesson: "Focus is a choice about what matters. Depth of field narrows with a longer lens and a wider aperture; stopping down widens the crisp zone and costs light you win back with shutter speed or ISO.",
-      note: focusNote,
-      actions: [{ label: `rack focus → ${nextZone}`, run: () => focusZone(zone + 1) }],
-    },
-    {
-      n: "04", title: "composition",
-      lesson: "Where she stands matters. She sits on the left third with open street to her right; wide angles add context, long lenses strip it away. Turn on the grid to check the balance.",
-      note: compNote,
-      actions: [
-        { label: i.fl === 1 ? "tighten to 85 mm" : "widen to 24 mm", run: widenOrTighten },
-        { label: grid ? "hide thirds grid" : "show thirds grid", run: () => setGrid(g => !g) },
-      ],
-    },
-    {
-      n: "05", title: "moment",
-      lesson: "A fast shutter freezes her stride; a slow one drags it into a ghost. Shutter speed is a decision about time, and a longer exposure has to be paid for with a wider aperture or a higher ISO.",
-      note: momentNote,
-      actions: [{ label: "freeze her", run: freezeHer }, { label: "blur her", run: blurHer }],
-    },
-    {
-      n: "06", title: "colour & tone",
-      lesson: "Colour sets the mood: one crimson umbrella against cool blue buildings. Keep highlights from clipping, shadows from clogging, and grain low enough to read as texture rather than noise.",
-      note: colourNote,
-      actions: [{ label: ISOS[i.iso] > 100 ? "clean the grain" : "add some grain", run: grainAction }],
-    },
-  ]
 
   const dragLabel = dragging === "lens" ? `${FOCALS[i.fl]} mm · ${APER_LABELS[i.ap]}` : dragging === "sh" ? SHUTTER_LABELS[i.sh]! : dragging === "iso" ? `ISO ${ISOS[i.iso]}` : dragging === "split" ? "drag ↔ compare" : ""
 
@@ -1483,42 +1394,6 @@ function App() {
           </section>
         </aside>
       </div>
-
-      <section className="pl-good" id="good-photo">
-        <div className="pl-goodhead">
-          <div>
-            <div className="pl-kicker"><i className="pl-mark" />the craft</div>
-            <h2>What makes a good photo</h2>
-          </div>
-          <p>Gear sets what is possible; these six choices make the picture. Each card reads the camera above and rewrites its note as you move, and the action buttons apply the idea to this frame.</p>
-        </div>
-
-        <div className="pl-cards">
-          {cards.map(card => (
-            <article className="pl-card" key={card.n}>
-              <div className="pl-cardtop">
-                <span className="pl-num">{card.n}</span>
-                <h3>{card.title}</h3>
-              </div>
-              <p className="pl-lesson">{card.lesson}</p>
-              <div className="pl-frame-note">
-                <span className="pl-nlab">this frame</span>
-                <p>{card.note}</p>
-              </div>
-              <div className="pl-actions">
-                {card.actions.map(a => (
-                  <button key={a.label} type="button" className="pl-act" onClick={a.run}>{a.label}</button>
-                ))}
-              </div>
-            </article>
-          ))}
-        </div>
-
-        <div className="pl-closing">
-          <p>A good photo is not the sharpest or the brightest one. <strong>It is a clear decision about what to show, what to leave out, and when to press the shutter.</strong></p>
-          <a className="pl-toplink" href="#top">back to top ↑</a>
-        </div>
-      </section>
 
       {help && (
         <div className="pl-modal" role="dialog" aria-modal="true" aria-label="Gestures and shortcuts" onClick={e => { if (e.target === e.currentTarget) setHelp(false) }}>

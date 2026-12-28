@@ -27,8 +27,6 @@ bun run preview   # build dist/ and serve at http://127.0.0.1:4173
 - **Peaking** (P) outlines sharp edges. **Compare** (C) wipes against a balanced 50 mm f/5.6 reference. **Grid** (G), **reset** (R), **balance** (B).
 - **Recipes** (1–4): portrait, deep street, slow ghost, missed focus. **Tour** (T): eight stops, any input stops it. **?** opens the cheat sheet, **Esc** closes it.
 
-The six cards under **What makes a good photo** read the live camera state into a "this frame" note and act on the scene.
-
 ## Files
 
 - `app.tsx`, `lab.css`, `index.html` — the page (React 19).
