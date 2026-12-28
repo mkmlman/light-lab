@@ -1,0 +1,100 @@
+namespace photo
+
+fn near(a: f32, b: f32, eps: f32) -> bool { std.f32.abs(a - b) <= eps }
+
+test "focal length sets field of view on a full-frame sensor" {
+    assert near(fov_deg(50.0), 39.5978, 0.01)
+    assert near(fov_deg(24.0), 73.7398, 0.01)
+    assert near(fov_deg(200.0), 10.286, 0.01)
+    assert fov_deg(16.0) > fov_deg(24.0)
+    assert fov_deg(85.0) > fov_deg(135.0)
+}
+
+test "the camera backs away so the subject keeps the same frame height" {
+    // 50mm: 1.7 m person at 62% of a 24 mm sensor is about 5.7 m away.
+    assert near(subject_distance(50.0), 5.712, 0.01)
+    assert near(subject_distance(100.0), subject_distance(50.0) * 2.0, 0.001)
+    assert near(focus_target_m(50.0, 0), subject_distance(50.0), 0.0001)
+    assert near(focus_target_m(50.0, 1), subject_distance(50.0) + 18.0, 0.0001)
+    assert near(focus_target_m(50.0, 2), subject_distance(50.0) + 50.0, 0.0001)
+}
+
+test "circle of confusion grows away from the focus plane" {
+    let d = subject_distance(50.0)
+    assert coc_px(50.0, 2.8, d, d) == 0.0
+    let near_blur = coc_px(50.0, 2.8, d, d + 3.0)
+    let far_blur = coc_px(50.0, 2.8, d, d + 18.0)
+    assert far_blur > near_blur
+    assert near_blur > 0.0
+    // Closing the aperture shrinks the blur circle.
+    assert coc_px(50.0, 8.0, d, d + 18.0) < far_blur
+    // A longer focal length at the same framing blurs the background more.
+    let d85 = subject_distance(85.0)
+    assert coc_px(85.0, 2.8, d85, d85 + 18.0) > coc_px(24.0, 2.8, subject_distance(24.0), subject_distance(24.0) + 18.0)
+}
+
+test "depth of field narrows with focal length and opens with f-number" {
+    let d50 = subject_distance(50.0)
+    let near_wide = dof_near_m(d50, 50.0, 8.0)
+    let far_wide = dof_far_m(d50, 50.0, 8.0)
+    let near_open = dof_near_m(d50, 50.0, 1.4)
+    let far_open = dof_far_m(d50, 50.0, 1.4)
+    assert near_wide < near_open && near_open < d50
+    assert far_wide > far_open && far_open > d50
+    assert far_open - near_open < far_wide - near_wide
+    let d85 = subject_distance(85.0)
+    assert dof_far_m(d85, 85.0, 2.8) - dof_near_m(d85, 85.0, 2.8) < dof_far_m(d50, 50.0, 2.8) - dof_near_m(d50, 50.0, 2.8)
+    assert hyperfocal_m(50.0, 8.0) > hyperfocal_m(50.0, 16.0)
+}
+
+test "known exposures balance and wrong ones do not" {
+    assert near(exposure_ev(2.8, 1.0 / 125.0, 1600.0), 0.06, 0.02)
+    assert near(exposure_ev(1.4, 1.0 / 250.0, 800.0), 0.06, 0.02)
+    assert near(exposure_ev(2.8, 1.0 / 8.0, 100.0), 0.02, 0.02)
+    assert near(exposure_ev(8.0, 1.0 / 60.0, 6400.0), 0.10, 0.03)
+    assert exposure_ev(1.4, 1.0 / 60.0, 1600.0) > 3.0
+    // One stop of light is one stop on the meter, whichever control moves.
+    assert near(exposure_ev(2.8, 1.0 / 125.0, 1600.0) - exposure_ev(5.6, 1.0 / 125.0, 1600.0), 2.0, 0.001)
+    assert near(exposure_ev(2.8, 1.0 / 250.0, 1600.0) - exposure_ev(2.8, 1.0 / 125.0, 1600.0), -1.0, 0.001)
+    assert near(exposure_ev(2.8, 1.0 / 125.0, 3200.0) - exposure_ev(2.8, 1.0 / 125.0, 1600.0), 1.0, 0.001)
+}
+
+test "shutter drags a walking figure into a smear" {
+    assert near(motion_px(1.0 / 60.0), 3.65, 0.2)
+    assert motion_px(1.0 / 8.0) > motion_px(1.0 / 60.0) * 6.0
+    assert motion_px(1.0 / 2000.0) < 0.5
+}
+
+test "sensor noise rises with ISO" {
+    assert grain_sigma(100.0) < grain_sigma(1600.0)
+    assert grain_sigma(1600.0) < grain_sigma(12800.0)
+}
+
+test "report fills every readout and stays finite" {
+    let buf = Vec<f32>.new()
+    for _ in 0..16u64 { buf.push(0.0) }
+    let n = report(mut buf, 50.0, 2.8, 1.0 / 125.0, 1600.0, 0)
+    assert n == 16
+    assert near(buf[0], 39.5978, 0.01)
+    assert near(buf[1], 5.712, 0.01)
+    assert near(buf[2], 5.712, 0.01)
+    assert buf[6] < 0.01
+    assert buf[7] > 2.3
+    assert buf[8] > buf[7]
+    assert near(buf[9], 1.0, 0.08)
+    assert buf[13] > 0.0
+    assert buf[14] == 1.0
+    assert near(buf[15], 55.712, 0.01)
+}
+
+test "report handles a focused background and a tiny buffer" {
+    let buf = Vec<f32>.new()
+    for _ in 0..16u64 { buf.push(0.0) }
+    assert report(mut buf, 135.0, 1.4, 1.0 / 200.0, 800.0, 1) == 16
+    assert buf[7] < 0.01
+    assert buf[6] > 8.0
+    assert buf[14] == 0.0
+    let small = Vec<f32>.new()
+    for _ in 0..4u64 { small.push(0.0) }
+    assert report(mut small, 50.0, 2.8, 1.0 / 125.0, 1600.0, 0) == 0
+}

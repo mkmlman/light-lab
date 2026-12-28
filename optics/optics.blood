@@ -1,0 +1,149 @@
+namespace photo
+
+// A full-frame camera, pointed at one rainy street at blue hour.
+// All distances are metres unless a name ends in _mm.
+
+pub const SENSOR_W_MM: f32 = 36.0
+pub const SENSOR_H_MM: f32 = 24.0
+pub const SENSOR_H_M: f32 = 0.024
+pub const SUBJECT_H: f32 = 1.7
+pub const FRAME_FRAC: f32 = 0.62
+pub const CAMERA_H: f32 = 0.9
+pub const SCENE_EV100: f32 = 6.0
+pub const DELTA_MID: f32 = 18.0
+pub const DELTA_FAR: f32 = 50.0
+pub const WALK_SPEED: f32 = 1.25
+pub const COC_MM: f32 = 0.03
+
+pub const WIDTH: u64 = 720
+pub const HEIGHT: u64 = 480
+pub const PIXELS: u64 = 345600
+pub const FLOATS: u64 = 1382400
+pub const HORIZON: f32 = 240.0
+
+pub fn clamp01(x: f32) -> f32 {
+    if x < 0.0 { 0.0 } else if x > 1.0 { 1.0 } else { x }
+}
+
+pub fn smooth(x: f32) -> f32 {
+    let t = clamp01(x)
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub fn mixf(a: f32, b: f32, t: f32) -> f32 { a + (b - a) * t }
+
+pub fn clampf(x: f32, lo: f32, hi: f32) -> f32 {
+    if x < lo { lo } else if x > hi { hi } else { x }
+}
+
+pub fn sq(x: f32) -> f32 { x * x }
+
+/// Horizontal field of view in degrees for a 36 mm wide sensor.
+pub fn fov_deg(focal_mm: f32) -> f32 {
+    let half = std.f32.atan2(SENSOR_W_MM, 2.0 * focal_mm)
+    half * 2.0 * 57.29578
+}
+
+/// How far the camera stands back so the walker is always 62% of the frame tall.
+pub fn subject_distance(focal_mm: f32) -> f32 {
+    SUBJECT_H * (focal_mm * 0.001) / (FRAME_FRAC * SENSOR_H_M)
+}
+
+pub fn focus_target_m(focal_mm: f32, zone: u32) -> f32 {
+    let d = subject_distance(focal_mm)
+    if zone == 0 { d } else if zone == 1 { d + DELTA_MID } else { d + DELTA_FAR }
+}
+
+/// Diameter of an out-of-focus point in pixels, for an object at `object_m`
+/// when the lens is focused at `focus_m`. Thin lens, full frame, 480 px tall.
+pub fn coc_px(focal_mm: f32, fstop: f32, focus_m: f32, object_m: f32) -> f32 {
+    let f = focal_mm
+    let s = focus_m * 1000.0
+    let d = object_m * 1000.0
+    let span = s - f
+    if span <= 0.0001 || d <= 0.0001 || fstop <= 0.0 { return 0.0 }
+    let c = (f * f / fstop) * std.f32.abs(d - s) / (d * span)
+    c / SENSOR_H_MM * 480.0
+}
+
+pub fn hyperfocal_m(focal_mm: f32, fstop: f32) -> f32 {
+    (focal_mm * focal_mm / (fstop * COC_MM) + focal_mm) * 0.001
+}
+
+pub fn dof_near_m(focus_m: f32, focal_mm: f32, fstop: f32) -> f32 {
+    let h = hyperfocal_m(focal_mm, fstop)
+    let s = focus_m
+    let f = focal_mm * 0.001
+    if h + s - 2.0 * f <= 0.0 { return 0.0 }
+    s * (h - f) / (h + s - 2.0 * f)
+}
+
+pub fn dof_far_m(focus_m: f32, focal_mm: f32, fstop: f32) -> f32 {
+    let h = hyperfocal_m(focal_mm, fstop)
+    let s = focus_m
+    let f = focal_mm * 0.001
+    if s >= h { 999.0 } else { s * (h - f) / (h - s) }
+}
+
+/// Linear exposure factor. 1.0 means the blue-hour street is exposed to taste.
+pub fn exposure_factor(fstop: f32, shutter_s: f32, iso: f32) -> f32 {
+    let scene = std.f32.exp2(SCENE_EV100)
+    (iso / 100.0) * shutter_s * scene / (fstop * fstop)
+}
+
+pub fn exposure_ev(fstop: f32, shutter_s: f32, iso: f32) -> f32 {
+    std.f32.log2(exposure_factor(fstop, shutter_s, iso))
+}
+
+/// Horizontal smear of a walker crossing the frame at 1.25 m/s.
+pub fn motion_px(shutter_s: f32) -> f32 {
+    shutter_s * WALK_SPEED * FRAME_FRAC * 480.0 / SUBJECT_H
+}
+
+/// Standard deviation of the film-grain-like sensor noise.
+pub fn grain_sigma(iso: f32) -> f32 {
+    0.012 + 0.022 * std.f32.pow(iso / 800.0, 0.55)
+}
+
+pub fn vignette_strength(fstop: f32) -> f32 {
+    0.18 + 0.16 * clampf(2.8 / fstop, 0.0, 2.0)
+}
+
+/// A handful of readouts for the page. Buffer layout:
+/// 0 fov°, 1 subject distance m, 2 focus distance m, 3 dof near m, 4 dof far m,
+/// 5 hyperfocal m, 6 subject blur px, 7 lantern blur px, 8 skyline blur px,
+/// 9 exposure factor, 10 exposure error EV, 11 motion blur px, 12 grain sigma,
+/// 13 dof span m (999 = to infinity), 14 subject sharp flag, 15 skyline distance m.
+@export("photo_report")
+pub fn report(mut out: [f32], focal_mm: f32, fstop: f32, shutter_s: f32, iso: f32, focus_zone: u32) -> u32 {
+    if out.len() < 16 { return 0 }
+    let f = clampf(focal_mm, 8.0, 1200.0)
+    let n = clampf(fstop, 0.7, 64.0)
+    let t = clampf(shutter_s, 0.00005, 30.0)
+    let s = clampf(iso, 25.0, 204800.0)
+    let zone = if focus_zone > 2 { 2 } else { focus_zone }
+    let d = subject_distance(f)
+    let target = focus_target_m(f, zone)
+    let near = dof_near_m(target, f, n)
+    let far = dof_far_m(target, f, n)
+    let e = exposure_factor(n, t, s)
+    let mid = d + DELTA_MID
+    let sky = d + DELTA_FAR
+    out[0] = fov_deg(f)
+    out[1] = d
+    out[2] = target
+    out[3] = near
+    out[4] = far
+    out[5] = hyperfocal_m(f, n)
+    out[6] = coc_px(f, n, target, d)
+    out[7] = coc_px(f, n, target, mid)
+    out[8] = coc_px(f, n, target, sky)
+    out[9] = e
+    out[10] = std.f32.log2(e)
+    out[11] = motion_px(t)
+    out[12] = grain_sigma(s)
+    out[13] = if far < 900.0 { far - near } else { 999.0 }
+    out[14] = if zone == 0 { 1.0 } else { 0.0 }
+    out[15] = sky
+    16
+}

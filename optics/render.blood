@@ -1,0 +1,814 @@
+namespace photo
+
+// Software camera for the light lab. Everything is drawn at 720 x 480 and
+// composited in linear light at exposure 1.0; the grade pass applies the
+// chosen exposure, vignette, film-like shoulder, ISO grain and rain.
+
+const ROW: u64 = 2880
+const SLOTS: u64 = 1382400
+const PIXELS_F: f32 = 345600.0
+const SUBJ_H: f32 = 1.7
+
+fn fract(x: f32) -> f32 { x - std.f32.floor(x) }
+
+/// Cheap deterministic hash in [0, 1).
+pub fn rnd(a: u32, b: u32) -> f32 {
+    let h = a.wrapping_mul(0x9E3779B1u32) ^ b.wrapping_mul(0x85EBCA77u32)
+    h = h ^ (h >> 15)
+    h = h.wrapping_mul(0x2C1B3C6Du32)
+    h = h ^ (h >> 12)
+    h = h.wrapping_mul(0x297A2D39u32)
+    h = h ^ (h >> 15)
+    (h >> 8).to_f32() * (1.0 / 16777216.0)
+}
+
+fn aces(x: f32) -> f32 {
+    let t = std.f32.max(x, 0.0)
+    (t * (2.51 * t + 0.03)) / (t * (2.43 * t + 0.59) + 0.14)
+}
+
+// ---------------------------------------------------------------------------
+// Backdrop: dusk sky and wet asphalt.
+
+priv fn backdrop(mut bg: [f32], f: f32, d: f32) {
+    let _ = f
+    let _ = d
+    let glow_x = 0.56 * 720.0
+    let i: u64 = 0
+    for y in 0..480u64 {
+        let fy = y.to_f32()
+        for x in 0..720u64 {
+            let fx = x.to_f32()
+            let r = 0.0
+            let g = 0.0
+            let b = 0.0
+            if fy < HORIZON {
+                let t = fy / HORIZON
+                r = mixf(0.016, 0.085, t * t)
+                g = mixf(0.020, 0.056, t * t)
+                b = mixf(0.058, 0.110, t)
+                let dx = (fx - glow_x) / 235.0
+                let halo = 1.0 / sq(1.0 + dx * dx)
+                let band = t * t * t * t
+                r += 0.30 * halo * band
+                g += 0.12 * halo * band
+                b += 0.085 * halo * band
+                // a couple of soft cloud shelves
+                let shelf = smooth((t - 0.30) / 0.25) * (1.0 - smooth((t - 0.58) / 0.3))
+                let wave = 0.5 + 0.5 * std.f32.sin(fx * 0.008 + t * 9.0)
+                r += 0.018 * shelf * wave
+                g += 0.016 * shelf * wave
+                b += 0.030 * shelf * wave
+            } else {
+                let t = (fy - HORIZON) / 240.0
+                let sqt = std.f32.sqrt(t)
+                r = mixf(0.085, 0.013, sqt)
+                g = mixf(0.068, 0.014, sqt)
+                b = mixf(0.100, 0.028, sqt)
+                let dx = (fx - glow_x) / (150.0 + 330.0 * t)
+                let halo = 1.0 / sq(1.0 + dx * dx)
+                let sheen = (1.0 - t) * (1.0 - t) * halo
+                r += 0.36 * sheen
+                g += 0.135 * sheen
+                b += 0.062 * sheen
+                let hband = 1.0 / (1.0 + sq((fy - HORIZON) / 7.0))
+                r += 0.070 * hband
+                g += 0.030 * hband
+                b += 0.016 * hband
+                // faint curbs sweeping out from the vanishing point
+                let vx = (fx - 360.0) / (48.0 + 310.0 * t)
+                let curb = std.f32.abs(std.f32.abs(vx) - 1.0)
+                let mark = smooth((0.035 - curb) / 0.035) * (0.25 + 0.75 * t)
+                r += 0.030 * mark
+                g += 0.028 * mark
+                b += 0.040 * mark
+                // wet grain
+                let spark = rnd((x * 19 + y * 131).to_u32(), 613) - 0.5
+                r += spark * 0.010 * (1.0 - t * 0.5)
+                g += spark * 0.010 * (1.0 - t * 0.5)
+                b += spark * 0.014 * (1.0 - t * 0.5)
+            }
+            bg[i] = r
+            bg[i + 1] = g
+            bg[i + 2] = b
+            bg[i + 3] = 1.0
+            i += 4
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Far layer: a skyline of dark blocks with warm and cool lit windows.
+
+priv fn far_layer(mut layer: [f32], f: f32, d: f32) {
+    let scale = 480.0 * f * 0.001 / (SENSOR_H_M * (d + DELTA_FAR))
+    let inv = 1.0 / scale
+    let i: u64 = 0
+    for y in 0..240u64 {
+        let fy = y.to_f32()
+        let wy = CAMERA_H - (fy - 240.0) * inv
+        for x in 0..720u64 {
+            let fx = x.to_f32()
+            let wx = (fx - 360.0) * inv
+            let u = wx / 6.0 + 500.0
+            let cell = std.f32.floor(u).to_u64().to_u32()
+            let hsh = rnd(cell, 11)
+            let h = 7.0 + 26.0 * hsh * hsh + 8.0 * hsh
+            if rnd(cell, 5) > 0.84 { h += 11.0 }
+            let cover = clamp01((h - wy) * scale + 0.5)
+            if cover > 0.0 {
+                let tone = rnd(cell, 3)
+                let br = 0.014 + 0.010 * tone
+                let bgc = 0.020 + 0.012 * tone
+                let bb = 0.042 + 0.022 * tone
+                let wu = wx / 0.95 + 500.0
+                let wcolf = std.f32.floor(wu)
+                let fu = wu - wcolf
+                let wv = (wy - 0.8) / 1.42
+                let wrowf = std.f32.floor(wv)
+                let fv = wv - wrowf
+                if wy > 1.2 && wy < h - 0.8 && fu > 0.20 && fu < 0.62 && fv > 0.20 && fv < 0.72 {
+                    let wc = wcolf.to_u64().to_u32()
+                    let wr = wrowf.to_u64().to_u32()
+                    let pick = rnd(wc.wrapping_mul(131).wrapping_add(cell.wrapping_mul(977)), wr.wrapping_add(17))
+                    if pick < 0.46 {
+                        let tone2 = rnd(wc.wrapping_add(wr.wrapping_mul(31)), cell.wrapping_add(7))
+                        let inten = 0.55 + 0.85 * rnd(wc.wrapping_add(5), wr.wrapping_add(cell))
+                        if tone2 < 0.60 {
+                            br = 1.25 * inten
+                            bgc = 0.70 * inten
+                            bb = 0.31 * inten
+                        } else if tone2 < 0.86 {
+                            br = 1.30 * inten
+                            bgc = 0.92 * inten
+                            bb = 0.52 * inten
+                        } else {
+                            br = 0.52 * inten
+                            bgc = 0.78 * inten
+                            bb = 1.10 * inten
+                        }
+                    } else {
+                        br = 0.024
+                        bgc = 0.038
+                        bb = 0.075
+                    }
+                }
+                // distance haze
+                let haze = clamp01(1.0 - (wy - 0.5) / 22.0) * 0.30
+                br += 0.055 * haze
+                bgc += 0.036 * haze
+                bb += 0.070 * haze
+                layer[i] = br * cover
+                layer[i + 1] = bgc * cover
+                layer[i + 2] = bb * cover
+                layer[i + 3] = cover
+            } else {
+                layer[i] = 0.0
+                layer[i + 1] = 0.0
+                layer[i + 2] = 0.0
+                layer[i + 3] = 0.0
+            }
+            i += 4
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Box blurs over RGBA float rows.
+
+priv fn box_h(src: [f32], mut dst: [f32], r: u32, y0: u64, y1: u64) {
+    if r == 0 {
+        for y in y0..y1 {
+            let base = y * ROW
+            for k in 0..ROW { dst[base + k] = src[base + k] }
+        }
+        return
+    }
+    let rr = r.to_u64()
+    let win = (2 * rr + 1).to_f32()
+    let inv = 1.0 / win
+    for y in y0..y1 {
+        let base = y * ROW
+        let s0 = src[base] * (rr + 1).to_f32()
+        let s1 = src[base + 1] * (rr + 1).to_f32()
+        let s2 = src[base + 2] * (rr + 1).to_f32()
+        let s3 = src[base + 3] * (rr + 1).to_f32()
+        for k in 1..rr + 1 {
+            let p = base + k * 4
+            s0 += src[p]
+            s1 += src[p + 1]
+            s2 += src[p + 2]
+            s3 += src[p + 3]
+        }
+        for x in 0..WIDTH {
+            let p = base + x * 4
+            dst[p] = s0 * inv
+            dst[p + 1] = s1 * inv
+            dst[p + 2] = s2 * inv
+            dst[p + 3] = s3 * inv
+            let xadd = x + rr + 1
+            let xa = if xadd >= WIDTH { WIDTH - 1 } else { xadd }
+            let xrem = if x >= rr { x - rr } else { 0 }
+            let ai = base + xa * 4
+            let ri = base + xrem * 4
+            s0 += src[ai] - src[ri]
+            s1 += src[ai + 1] - src[ri + 1]
+            s2 += src[ai + 2] - src[ri + 2]
+            s3 += src[ai + 3] - src[ri + 3]
+        }
+    }
+}
+
+priv fn box_v(src: [f32], mut dst: [f32], r: u32, y0: u64, y1: u64) {
+    if y1 <= y0 { return }
+    let rr = r.to_u64()
+    let win = (2 * rr + 1).to_f32()
+    let inv = 1.0 / win
+    let last = y1 - 1
+    for x in 0..WIDTH {
+        let xp = x * 4
+        let s0 = 0.0
+        let s1 = 0.0
+        let s2 = 0.0
+        let s3 = 0.0
+        for k in 0..2 * rr + 1 {
+            let yy = if y0 + k < rr { y0 } else { let t = y0 + k - rr; if t > last { last } else { t } }
+            let p = yy * ROW + xp
+            s0 += src[p]
+            s1 += src[p + 1]
+            s2 += src[p + 2]
+            s3 += src[p + 3]
+        }
+        for y in y0..y1 {
+            let p = y * ROW + xp
+            dst[p] = s0 * inv
+            dst[p + 1] = s1 * inv
+            dst[p + 2] = s2 * inv
+            dst[p + 3] = s3 * inv
+            let yadd = y + rr + 1
+            let ya = if yadd > last { last } else { yadd }
+            let yrem = if y >= rr { y - rr } else { y0 }
+            let ai = ya * ROW + xp
+            let ri = yrem * ROW + xp
+            s0 += src[ai] - src[ri]
+            s1 += src[ai + 1] - src[ri + 1]
+            s2 += src[ai + 2] - src[ri + 2]
+            s3 += src[ai + 3] - src[ri + 3]
+        }
+    }
+}
+
+priv fn blur_layer(mut img: [f32], mut tmp: [f32], r: u32, y0: u64, y1: u64) {
+    if r == 0 { return }
+    box_h(img, mut tmp, r, y0, y1)
+    box_v(tmp, mut img, r, y0, y1)
+}
+
+/// Circle-of-confusion softening: one pass for a pixel of blur, two passes
+/// (which round off the box corners) once the blur is wide.
+priv fn defocus_layer(mut img: [f32], mut tmp: [f32], blur_px: f32, y0: u64, y1: u64) {
+    if blur_px < 0.9 { return }
+    if blur_px < 3.0 {
+        blur_layer(mut img, mut tmp, 1, y0, y1)
+        return
+    }
+    let r = (blur_px * 0.25 + 0.5).to_u32()
+    let rr = if r < 1 { 1 } else { r }
+    blur_layer(mut img, mut tmp, rr, y0, y1)
+    blur_layer(mut img, mut tmp, rr, y0, y1)
+}
+
+priv fn copy_rows(src: [f32], mut dst: [f32], y0: u64, y1: u64) {
+    let a = y0 * ROW
+    let b = y1 * ROW
+    for k in a..b { dst[k] = src[k] }
+}
+
+priv fn composite(mut bg: [f32], layer: [f32], y0: u64, y1: u64) {
+    let a = y0 * ROW
+    let b = y1 * ROW
+    let i = a
+    while i < b {
+        let la = layer[i + 3]
+        if la > 0.0 {
+            let inv = 1.0 - la
+            bg[i] = layer[i] + bg[i] * inv
+            bg[i + 1] = layer[i + 1] + bg[i + 1] * inv
+            bg[i + 2] = layer[i + 2] + bg[i + 2] * inv
+            bg[i + 3] = 1.0
+        }
+        i += 4
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Point lights: lantern strings in the middle distance and city lamps far off.
+// Each is drawn as a soft-edged circle whose size is intrinsic glow plus blur.
+
+priv fn add_disc(mut bg: [f32], cx: f32, cy: f32, rad: f32, cr: f32, cg: f32, cb: f32, peak: f32) {
+    if rad <= 0.25 || peak <= 0.0002 { return }
+    if cx + rad < -1.0 || cx - rad > 721.0 || cy + rad < -1.0 || cy - rad > 481.0 { return }
+    let x0 = std.f32.max(0.0, std.f32.floor(cx - rad - 1.0)).to_u64()
+    let x1 = std.f32.min(719.0, std.f32.ceil(cx + rad + 1.0)).to_u64()
+    let y0 = std.f32.max(0.0, std.f32.floor(cy - rad - 1.0)).to_u64()
+    let y1 = std.f32.min(479.0, std.f32.ceil(cy + rad + 1.0)).to_u64()
+    if x0 > x1 || y0 > y1 { return }
+    let inv_rad = 1.0 / rad
+    let soft = clampf(1.4 / rad, 0.10, 0.45)
+    for y in y0..y1 + 1 {
+        let dy = (y.to_f32() + 0.5) - cy
+        for x in x0..x1 + 1 {
+            let dx = (x.to_f32() + 0.5) - cx
+            let dist = std.f32.sqrt(dx * dx + dy * dy)
+            let q = dist * inv_rad
+            if q < 1.0 + soft {
+                let cover = 1.0 - smooth((q - (1.0 - soft * 0.4)) / (soft * 1.4))
+                // slightly brighter rim, like a real bokeh disc
+                let rim = 0.80 + 0.34 * smooth((q - 0.58) / 0.36)
+                let inten = peak * cover * rim
+                let j = (y * WIDTH + x) * 4
+                bg[j] += cr * inten
+                bg[j + 1] += cg * inten
+                bg[j + 2] += cb * inten
+            }
+        }
+    }
+}
+
+priv fn lantern_tint(t: f32) -> (f32, f32, f32) {
+    if t < 0.46 { (1.0, 0.52, 0.20) }
+    else if t < 0.72 { (1.0, 0.72, 0.36) }
+    else if t < 0.88 { (1.0, 0.34, 0.20) }
+    else if t < 0.95 { (0.42, 0.80, 0.88) }
+    else { (0.98, 0.90, 0.78) }
+}
+
+priv fn add_reflection(mut bg: [f32], cx: f32, amp: f32, cr: f32, cg: f32, cb: f32, width: f32, phase: f32) {
+    let hw0 = clampf(width, 2.2, 9.0)
+    for y in 242..450u64 {
+        let t = (y.to_f32() - 240.0) / 210.0
+        let sway = std.f32.sin(y.to_f32() * 0.31 + phase) * (0.35 + 2.2 * t)
+        let ccx = cx + sway
+        let hw = hw0 * (0.45 + 0.65 * t)
+        let x0 = std.f32.max(0.0, std.f32.floor(ccx - hw - 1.0)).to_u64()
+        let x1 = std.f32.min(719.0, std.f32.ceil(ccx + hw + 1.0)).to_u64()
+        if x0 > x1 { continue }
+        let fade_in = smooth(t / 0.07)
+        let fall = (1.0 - t) * (1.0 - t) * (1.0 - t) * fade_in * amp * 0.24
+        for x in x0..x1 + 1 {
+            let dx = std.f32.abs((x.to_f32() + 0.5) - ccx) / hw
+            if dx < 1.0 {
+                let w = (1.0 - dx) * (1.0 - dx)
+                let a = fall * w
+                let j = (y * WIDTH + x) * 4
+                bg[j] += cr * a
+                bg[j + 1] += cg * a
+                bg[j + 2] += cb * a
+            }
+        }
+    }
+}
+
+priv fn lights(mut bg: [f32], f: f32, fstop: f32, focus: f32, d: f32, time_s: f32) {
+    let fm = f * 0.001
+    // middle distance lantern strings, world x from -70 m to +70 m
+    let zm = d + DELTA_MID
+    let sm = 480.0 * fm / (SENSOR_H_M * zm)
+    let bm = coc_px(f, fstop, focus, zm)
+    let rb = bm * 0.5
+    let count: u64 = 97
+    for i in 0..count {
+        let idx = i.to_u32()
+        let gx = -70.0 + i.to_f32() * 1.45
+        let seg = (i % 8).to_f32() / 7.0
+        let sag = 0.34 * std.f32.sin(3.14159 * seg)
+        let wy = 2.86 - sag + 0.24 * rnd(idx, 91)
+        let wx = gx + 0.55 * (rnd(idx, 13) - 0.5)
+        let cx = 360.0 + wx * sm
+        let cy = 240.0 + (CAMERA_H - wy) * sm
+        let r0 = std.f32.max(1.6, (0.055 + 0.050 * rnd(idx, 17)) * sm)
+        let reff = std.f32.sqrt(r0 * r0 + rb * rb)
+        let flick = 1.0 + 0.12 * std.f32.sin(time_s * 2.4 + i.to_f32() * 0.71)
+        let energy = 1.25 * std.f32.pow(r0 / reff, 1.6) * flick
+        if cx + reff < 0.0 || cx - reff > 720.0 || cy + reff < 0.0 || cy - reff > 240.0 { continue }
+        let tr = lantern_tint(rnd(idx, 53))
+        let r = tr.0
+        let g = tr.1
+        let b = tr.2
+        add_disc(mut bg, cx, cy, reff, r, g, b, energy)
+        if cy < 238.0 {
+            add_reflection(mut bg, cx, energy, r, g, b, reff * 0.62, wx * 0.7 + time_s * 1.15)
+        }
+    }
+    // far city lamps and signs at the skyline plane
+    let zf = d + DELTA_FAR
+    let sf = 480.0 * fm / (SENSOR_H_M * zf)
+    let bf_px = coc_px(f, fstop, focus, zf)
+    let rbf = bf_px * 0.5
+    for j in 0..56u64 {
+        let idx = j.to_u32()
+        let wx = -66.0 + j.to_f32() * 2.4 + 1.4 * (rnd(idx, 301) - 0.5)
+        let wy = 2.6 + 8.5 * rnd(idx, 307) + 3.0 * rnd(idx, 311) * rnd(idx, 311)
+        let cx = 360.0 + wx * sf
+        let cy = 240.0 + (CAMERA_H - wy) * sf
+        let r0 = std.f32.max(1.2, (0.06 + 0.09 * rnd(idx, 313)) * sf)
+        let reff = std.f32.sqrt(r0 * r0 + rbf * rbf)
+        let energy = 1.15 * std.f32.pow(r0 / reff, 1.6) * (1.0 + 0.09 * std.f32.sin(time_s * 2.0 + j.to_f32() * 0.93))
+        if cx + reff < 0.0 || cx - reff > 720.0 || cy + reff < 0.0 || cy - reff > 238.0 { continue }
+        let tr = lantern_tint(rnd(idx, 317) * 1.02)
+        let r = tr.0
+        let g = tr.1
+        let b = tr.2
+        add_disc(mut bg, cx, cy, reff, r, g, b, energy)
+        if reff > 2.2 {
+            add_reflection(mut bg, cx, energy * 0.75, r, g, b, reff * 0.8, wx * 1.3 + time_s * 0.95)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The walker: a figure in a dark coat under a crimson umbrella, drawn as
+// anti-aliased capsules and ellipses in metres.
+
+priv fn sd_seg(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, rad: f32) -> f32 {
+    let pax = px - ax
+    let pay = py - ay
+    let bax = bx - ax
+    let bay = by - ay
+    let denom = bax * bax + bay * bay
+    let h = if denom > 0.0 { clamp01((pax * bax + pay * bay) / denom) } else { 0.0 }
+    let dx = pax - bax * h
+    let dy = pay - bay * h
+    std.f32.sqrt(dx * dx + dy * dy) - rad
+}
+
+priv fn sd_ellipse(px: f32, py: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> f32 {
+    let dx = (px - cx) / rx
+    let dy = (py - cy) / ry
+    let d = std.f32.sqrt(dx * dx + dy * dy)
+    (d - 1.0) * std.f32.min(rx, ry)
+}
+
+pub fn subject_scale() -> f32 { 480.0 * FRAME_FRAC / SUBJECT_H }
+
+/// Where the walker sits at `time_s` in pixels. She crosses at 1.25 m/s and
+/// loops just outside the frame.
+pub fn walk_px(time_s: f32) -> f32 {
+    let span = 1060.0
+    let raw = 0.345 * 720.0 + time_s * WALK_SPEED * subject_scale() + 170.0
+    let m = raw - std.f32.floor(raw / span) * span
+    m - 170.0
+}
+
+/// Small vertical bounce of a stride (0 when standing still).
+pub fn walk_bob(time_s: f32) -> f32 {
+    0.018 * std.f32.abs(std.f32.sin(3.14159 * 1.9 * time_s)) * subject_scale()
+}
+
+fn cov(d: f32, sc: f32) -> f32 { clamp01(0.5 - d * sc) }
+
+priv fn subject_shadow(mut bg: [f32], sx: f32) {
+    if sx < -180.0 || sx > 900.0 { return }
+    let sc = subject_scale()
+    let gy = 240.0 + CAMERA_H * sc
+    let xa = std.f32.max(0.0, sx - 86.0).to_u64()
+    let xb = std.f32.min(719.0, sx + 86.0).to_u64()
+    for y in 376..446u64 {
+        let dy = ((y.to_f32() + 0.5) - (gy + 2.0)) / 17.0
+        for x in xa..xb + 1u64 {
+            let dx = ((x.to_f32() + 0.5) - sx) / 82.0
+            let q = dx * dx + dy * dy
+            if q < 1.0 {
+                let a = (1.0 - q) * (1.0 - q) * 0.58
+                let j = (y * WIDTH + x) * 4
+                bg[j] *= 1.0 - a
+                bg[j + 1] *= 1.0 - a
+                bg[j + 2] *= 1.0 - a
+            }
+        }
+    }
+    // crimson and navy smeared down the wet road
+    let ra = std.f32.max(0.0, sx - 64.0).to_u64()
+    let rb = std.f32.min(719.0, sx + 68.0).to_u64()
+    for y in 404..479u64 {
+        let t = (y.to_f32() - 404.0) / 75.0
+        for x in ra..rb + 1u64 {
+            let dx = ((x.to_f32() + 0.5) - (sx + 2.0)) / (42.0 + 14.0 * t)
+            let q = dx * dx
+            if q < 1.0 {
+                let fade = (1.0 - t) * (1.0 - t)
+                let w = (1.0 - q) * (1.0 - q) * fade
+                let j = (y * WIDTH + x) * 4
+                bg[j] += 0.52 * w * 0.20
+                bg[j + 1] += 0.035 * w * 0.20
+                bg[j + 2] += 0.055 * w * 0.20
+            }
+        }
+    }
+}
+
+priv fn subject(mut layer: [f32], f: f32, sx: f32, bob: f32) {
+    let _ = f
+    for k in 0..440 * ROW { layer[k] = 0.0 }
+    if sx < -180.0 || sx > 900.0 { return }
+    let sc = subject_scale()
+    let gy = 240.0 + CAMERA_H * sc - bob
+    let xa = std.f32.max(0.0, sx - 0.82 * sc).to_u64()
+    let xb = std.f32.min(719.0, sx + 0.88 * sc).to_u64()
+    for y in 0..408u64 {
+        let fy = (gy - (y.to_f32() + 0.5)) / sc
+        if fy < -0.08 || fy > 2.26 { continue }
+        for x in xa..xb + 1u64 {
+            let fx = ((x.to_f32() + 0.5) - sx) / sc
+            if fx < -0.76 || fx > 0.86 { continue }
+            let cr = 0.0
+            let cg = 0.0
+            let cb = 0.0
+            let ca = 0.0
+
+            // back leg
+            let a = cov(sd_seg(fx, fy, -0.075, 0.80, -0.155, 0.075, 0.066), sc)
+            if a > 0.0 {
+                let r = 0.018
+                let g = 0.024
+                let b = 0.044
+                cr = r * a + cr * (1.0 - a)
+                cg = g * a + cg * (1.0 - a)
+                cb = b * a + cb * (1.0 - a)
+                ca = a + ca * (1.0 - a)
+            }
+            // front leg
+            let a = cov(sd_seg(fx, fy, 0.075, 0.80, 0.165, 0.075, 0.070), sc)
+            if a > 0.0 {
+                let rim = clamp01((fx - 0.12) * 4.5)
+                let r = 0.030 + 0.12 * rim
+                let g = 0.038 + 0.06 * rim
+                let b = 0.062 + 0.025 * rim
+                cr = r * a + cr * (1.0 - a)
+                cg = g * a + cg * (1.0 - a)
+                cb = b * a + cb * (1.0 - a)
+                ca = a + ca * (1.0 - a)
+            }
+            // shoes
+            let a = cov(sd_ellipse(fx, fy, -0.160, 0.040, 0.088, 0.046), sc)
+            if a > 0.0 {
+                cr = 0.015 * a + cr * (1.0 - a)
+                cg = 0.014 * a + cg * (1.0 - a)
+                cb = 0.018 * a + cb * (1.0 - a)
+                ca = a + ca * (1.0 - a)
+            }
+            let a = cov(sd_ellipse(fx, fy, 0.180, 0.042, 0.100, 0.052), sc)
+            if a > 0.0 {
+                let rim = clamp01((fx - 0.19) * 6.0)
+                let r = 0.022 + 0.38 * rim
+                let g = 0.018 + 0.21 * rim
+                let b = 0.021 + 0.10 * rim
+                cr = r * a + cr * (1.0 - a)
+                cg = g * a + cg * (1.0 - a)
+                cb = b * a + cb * (1.0 - a)
+                ca = a + ca * (1.0 - a)
+            }
+            // long coat: rounded box with a slight flare, plus the chest
+            let flare = 0.242 - (fy - 0.56) * 0.075
+            let bx = std.f32.abs(fx - 0.004) - flare + 0.045
+            let by = std.f32.abs(fy - 0.845) - 0.285 + 0.045
+            let d1 = std.f32.sqrt(sq(std.f32.max(bx, 0.0)) + sq(std.f32.max(by, 0.0))) + std.f32.min(std.f32.max(bx, by), 0.0) - 0.045
+            let d2 = sd_seg(fx, fy, 0.004, 1.12, 0.012, 1.395, 0.198)
+            let dc = std.f32.min(d1, d2)
+            let a = cov(dc, sc)
+            if a > 0.0 {
+                let cool = clamp01(-fx * 2.0 + 0.02)
+                let warm = clamp01((fx - 0.115) * 5.0)
+                let edge = clamp01((-dc) * 26.0)
+                let r = 0.030 + 0.040 * cool + 0.26 * warm * edge
+                let g = 0.044 + 0.052 * cool + 0.135 * warm * edge
+                let b = 0.085 + 0.095 * cool + 0.060 * warm * edge
+                cr = r * a + cr * (1.0 - a)
+                cg = g * a + cg * (1.0 - a)
+                cb = b * a + cb * (1.0 - a)
+                ca = a + ca * (1.0 - a)
+            }
+            // scarf at the collar
+            let a = cov(sd_ellipse(fx, fy, 0.012, 1.452, 0.132, 0.058), sc)
+            if a > 0.0 {
+                cr = 0.40 * a + cr * (1.0 - a)
+                cg = 0.032 * a + cg * (1.0 - a)
+                cb = 0.055 * a + cb * (1.0 - a)
+                ca = a + ca * (1.0 - a)
+            }
+            // sleeve
+            let a = cov(sd_seg(fx, fy, 0.190, 1.345, 0.222, 1.060, 0.058), sc)
+            if a > 0.0 {
+                let warm = clamp01((fx - 0.17) * 7.0)
+                let r = 0.036 + 0.24 * warm
+                let g = 0.052 + 0.12 * warm
+                let b = 0.098 + 0.06 * warm
+                cr = r * a + cr * (1.0 - a)
+                cg = g * a + cg * (1.0 - a)
+                cb = b * a + cb * (1.0 - a)
+                ca = a + ca * (1.0 - a)
+            }
+            // hand on the shaft
+            let a = cov(sd_ellipse(fx, fy, 0.222, 1.028, 0.044, 0.052), sc)
+            if a > 0.0 {
+                let warm = clamp01((fx - 0.2) * 6.0)
+                let r = 0.36 + 0.30 * warm
+                let g = 0.21 + 0.17 * warm
+                let b = 0.145 + 0.09 * warm
+                cr = r * a + cr * (1.0 - a)
+                cg = g * a + cg * (1.0 - a)
+                cb = b * a + cb * (1.0 - a)
+                ca = a + ca * (1.0 - a)
+            }
+            // head and hair
+            let a = cov(sd_ellipse(fx, fy, 0.020, 1.580, 0.100, 0.114), sc)
+            if a > 0.0 {
+                let warm = clamp01((fx - 0.01) * 7.0)
+                let r = 0.34 + 0.32 * warm
+                let g = 0.20 + 0.17 * warm
+                let b = 0.135 + 0.085 * warm
+                cr = r * a + cr * (1.0 - a)
+                cg = g * a + cg * (1.0 - a)
+                cb = b * a + cb * (1.0 - a)
+                ca = a + ca * (1.0 - a)
+            }
+            let a = cov(sd_ellipse(fx, fy, 0.014, 1.628, 0.108, 0.080), sc)
+            if a > 0.0 {
+                let warm = clamp01((fx - 0.07) * 9.0)
+                let r = 0.020 + 0.18 * warm
+                let g = 0.014 + 0.08 * warm
+                let b = 0.014 + 0.035 * warm
+                cr = r * a + cr * (1.0 - a)
+                cg = g * a + cg * (1.0 - a)
+                cb = b * a + cb * (1.0 - a)
+                ca = a + ca * (1.0 - a)
+            }
+            // umbrella shaft
+            let a = cov(sd_seg(fx, fy, 0.222, 1.028, 0.108, 2.055, 0.011), sc)
+            if a > 0.0 {
+                let warm = clamp01((fx - 0.10) * 5.0)
+                let r = 0.075 + 0.25 * warm
+                let g = 0.075 + 0.12 * warm
+                let b = 0.085 + 0.055 * warm
+                cr = r * a + cr * (1.0 - a)
+                cg = g * a + cg * (1.0 - a)
+                cb = b * a + cb * (1.0 - a)
+                ca = a + ca * (1.0 - a)
+            }
+            // canopy: upper half of an ellipse, rim slightly scalloped
+            let ux = (fx - 0.100) / 0.630
+            let uy = (fy - 1.800) / 0.305
+            let q = std.f32.sqrt(ux * ux + uy * uy)
+            let rim_y = 1.800 + 0.018 * std.f32.cos(ux * 12.0)
+            if fy >= rim_y {
+                let a = cov((q - 1.0) * 0.27, sc)
+                if a > 0.0 {
+                    let up = clamp01(uy)
+                    let side = clampf(ux, -1.0, 1.0)
+                    let sh = 0.60 + 0.36 * up + 0.15 * side
+                    let pan = std.f32.abs(std.f32.sin(ux * 6.6 + 0.35))
+                    let rib = smooth((0.13 - pan) / 0.13)
+                    sh = sh * (1.0 - 0.17 * rib)
+                    let edge = smooth((q - 0.78) / 0.20)
+                    let warmr = edge * clamp01(side * 0.9 + 0.38) * 0.30
+                    let coolr = edge * clamp01(-side * 0.8 + 0.45) * up * 0.11
+                    let r = 0.64 * sh + warmr * 1.0 + coolr * 0.40
+                    let g = 0.032 * sh + warmr * 0.50 + coolr * 0.56
+                    let b = 0.072 * sh + warmr * 0.22 + coolr * 0.95
+                    cr = r * a + cr * (1.0 - a)
+                    cg = g * a + cg * (1.0 - a)
+                    cb = b * a + cb * (1.0 - a)
+                    ca = a + ca * (1.0 - a)
+                }
+            }
+            // ferrule at the crown
+            let a = cov(sd_seg(fx, fy, 0.100, 2.085, 0.100, 2.165, 0.012), sc)
+            if a > 0.0 {
+                let r = 0.12
+                let g = 0.11
+                let b = 0.12
+                cr = r * a + cr * (1.0 - a)
+                cg = g * a + cg * (1.0 - a)
+                cb = b * a + cb * (1.0 - a)
+                ca = a + ca * (1.0 - a)
+            }
+            if ca > 0.0 {
+                let j = (y * WIDTH + x) * 4
+                layer[j] = cr
+                layer[j + 1] = cg
+                layer[j + 2] = cb
+                layer[j + 3] = ca
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Rain streaks in front of the scene.
+
+priv fn rain(mut bg: [f32], f: f32, time_s: f32) {
+    let _ = f
+    for i in 0..150u64 {
+        let idx = i.to_u32()
+        let x0 = -40.0 + 800.0 * rnd(idx, 701)
+        let fall = 400.0 + 240.0 * rnd(idx, 733)
+        let yraw = 520.0 * rnd(idx, 703) + time_s * fall
+        let y0 = -20.0 + (yraw - std.f32.floor(yraw / 540.0) * 540.0)
+        let len = 9.0 + 16.0 * rnd(idx, 709)
+        let slant = -0.16 - 0.08 * rnd(idx, 719)
+        let alpha = 0.030 + 0.055 * rnd(idx, 727)
+        let steps = len.to_u64()
+        for k in 0..steps {
+            let t = k.to_f32() / len
+            let px = x0 + k.to_f32() * slant
+            let py = y0 + k.to_f32()
+            if px < 0.0 || px >= 720.0 || py < 0.0 || py >= 480.0 { continue }
+            let fall = std.f32.sin(3.14159 * t)
+            let a = alpha * fall * fall
+            let j = (py.to_u64() * WIDTH + px.to_u64()) * 4
+            bg[j] += 0.55 * a
+            bg[j + 1] += 0.68 * a
+            bg[j + 2] += 0.88 * a
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Grade: exposure, lens vignette, filmic shoulder, gamma 2, ISO grain.
+
+priv fn grade(mut out: [u8], bg: [f32], fstop: f32, shutter: f32, iso: f32) -> u32 {
+    let e = exposure_factor(fstop, shutter, iso)
+    let vig = vignette_strength(fstop)
+    let sig = grain_sigma(iso)
+    let clipped: u64 = 0
+    let i: u64 = 0
+    for y in 0..480u64 {
+        let ny = ((y.to_f32() + 0.5) - 240.0) * (1.0 / 240.0)
+        for x in 0..720u64 {
+            let nx = ((x.to_f32() + 0.5) - 360.0) * (1.0 / 360.0)
+            let d2 = nx * nx + ny * ny
+            let v = std.f32.max(0.0, 1.0 - vig * d2 * 0.42)
+            let gain = e * v
+            let rr = aces(bg[i] * gain)
+            let rg = aces(bg[i + 1] * gain)
+            let rb = aces(bg[i + 2] * gain)
+            if rr >= 0.985 || rg >= 0.985 || rb >= 0.985 { clipped += 1 }
+            let dr = std.f32.sqrt(clamp01(rr))
+            let dg = std.f32.sqrt(clamp01(rg))
+            let db = std.f32.sqrt(clamp01(rb))
+            if sig > 0.0 {
+                let px = (y * WIDTH + x).to_u32()
+                let half = ((y >> 1) * 360 + (x >> 1)).to_u32()
+                let lum = (rnd(px, 1009) - 0.5) * 1.35 + (rnd(half, 1013) - 0.5) * 0.95
+                let nl = lum * sig
+                dr += nl + (rnd(px, 1019) - 0.5) * sig * 0.85
+                dg += nl + (rnd(px, 1021) - 0.5) * sig * 0.70
+                db += nl + (rnd(px, 1031) - 0.5) * sig * 0.95
+            }
+            out[i] = (clamp01(dr) * 255.0 + 0.5).to_u8()
+            out[i + 1] = (clamp01(dg) * 255.0 + 0.5).to_u8()
+            out[i + 2] = (clamp01(db) * 255.0 + 0.5).to_u8()
+            out[i + 3] = 255u8
+            i += 4
+        }
+    }
+    clipped.to_u32()
+}
+
+// ---------------------------------------------------------------------------
+// One frame.
+
+@export("photo_render")
+pub fn render(mut out: [u8], mut bg: [f32], mut tmp: [f32], mut layer: [f32], focal_mm: f32, fstop: f32, shutter_s: f32, iso: f32, focus_zone: u32, time_s: f32) -> u32 {
+    if out.len() < SLOTS || bg.len() < SLOTS || tmp.len() < SLOTS || layer.len() < SLOTS { return 0 }
+    let f = clampf(focal_mm, 8.0, 1200.0)
+    let n = clampf(fstop, 0.7, 64.0)
+    let t = clampf(shutter_s, 0.00005, 30.0)
+    let s = clampf(iso, 25.0, 204800.0)
+    let zone = if focus_zone > 2 { 2 } else { focus_zone }
+    let tm = clampf(time_s, 0.0, 86400.0)
+    let d = subject_distance(f)
+    let focus = focus_target_m(f, zone)
+    let sx = walk_px(tm)
+    let bob = walk_bob(tm)
+
+    backdrop(mut bg, f, d)
+    far_layer(mut layer, f, d)
+    defocus_layer(mut layer, mut tmp, coc_px(f, n, focus, d + DELTA_FAR), 0, 240)
+    composite(mut bg, layer, 0, 240)
+    lights(mut bg, f, n, focus, d, tm)
+    subject_shadow(mut bg, sx)
+    subject(mut layer, f, sx, bob)
+
+    let motion = motion_px(t)
+    let mr = (motion * 0.5 + 0.5).to_u32()
+    if mr > 0 {
+        box_h(layer, mut tmp, mr, 0, 440)
+        copy_rows(tmp, mut layer, 0, 440)
+    }
+    defocus_layer(mut layer, mut tmp, coc_px(f, n, focus, d), 0, 440)
+    composite(mut bg, layer, 0, 440)
+    rain(mut bg, f, tm)
+    grade(mut out, bg, n, t, s)
+}
+
