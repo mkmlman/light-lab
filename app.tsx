@@ -301,7 +301,7 @@ const TOUR: { say: string; hold: number; run: (a: TourApi) => void }[] = [
   { say: "Now go wide: 24 mm at f/8 keeps every window crisp.", hold: 3000, run: a => a.recipe("street") },
   { say: "Slow the shutter to 1/8 — she drags into a ghost.", hold: 3200, run: a => a.recipe("ghost") },
   { say: "135 mm, f/1.4, focus on the lanterns — and she goes soft.", hold: 3200, run: a => a.recipe("missed") },
-  { say: "Rack focus back to her. Same frame, a different story.", hold: 2800, run: a => a.focus(0) },
+  { say: "Rack focus back to her — same lens, new subject.", hold: 2800, run: a => a.focus(0) },
   { say: "Go live: she walks, rain falls, lanterns flicker.", hold: 4400, run: a => a.live(true) },
   { say: "Your turn — drag, wheel, lock, scrub time, take a frame.", hold: 2800, run: a => a.live(false) },
 ]
@@ -324,7 +324,7 @@ function DepthStrip({ r, zone, onZone }: { r: Report; zone: number; onZone: (z: 
     <div className="pl-depth">
       <div className="pl-sechead">
         <span className="pl-lab">focus planes</span>
-        <span className="pl-sub">distance from the camera · click a plane to rack focus</span>
+        <span className="pl-sub">distance from the camera</span>
       </div>
       <svg className="pl-dsvg" viewBox="0 0 720 104" role="group" aria-label="Focus planes by distance">
         <line x1={X(0)} x2={706} y1={62} y2={62} stroke="rgba(255,255,255,.16)" />
@@ -471,7 +471,6 @@ function App() {
   const clipRef = useRef(0)
   const hasFrameRef = useRef(false)
   const baseReadyRef = useRef(false)
-  const baseRenderingRef = useRef(false)
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const curRef = useRef<HTMLCanvasElement | null>(null)
@@ -1088,7 +1087,7 @@ function App() {
     lightNote = `${APER_LABELS[i.ap]} at ${SHUTTER_LABELS[i.sh]} and ISO ${ISOS[i.iso]} reads ${evText} — too dark, and the blue shadows sink into grain. Open the aperture, lengthen the shutter or raise the ISO until the meter returns toward 0.`
   }
 
-  const subjectNote = `${FOCALS[i.fl]} mm on full frame spans ${r.fov.toFixed(0)}° across the frame, and the camera stands ${r.dist.toFixed(1)} m back so she stays 62% of the frame height. ${FOCALS[i.fl] >= 85 ? "The long lens pulls the skyline in close and flattens the street behind her." : FOCALS[i.fl] <= 28 ? "The wide lens spreads the road and skyline around her, giving the place room." : "A middle focal length keeps her proportions and the street close to how your eye reads them."}`
+  const subjectNote = `${FOCALS[i.fl]} mm on full frame spans ${r.fov.toFixed(0)}° across the frame, and the camera stands ${r.dist.toFixed(1)} m back so she stays 62% of the frame height. ${FOCALS[i.fl] >= 85 ? "The long lens pulls the skyline in close and flattens the street behind her." : FOCALS[i.fl] <= 28 ? "The wide lens spreads the road and skyline around her, giving the place room." : "A middle focal length keeps her proportions and the street close to what your eye sees."}`
 
   const spanTxt = r.dofSpan >= 999 ? "all the way to infinity" : `${r.dofNear.toFixed(1)} m to ${r.dofFar.toFixed(1)} m`
   const focusNote = `Focused on ${ZONE_FOCUS[zone]} at ${fmtM(r.focusDist)}, the crisp zone runs ${spanTxt}. She is ${r.herBlur < 0.6 ? "sharp" : `soft, with a ${r.herBlur.toFixed(1)} px blur disc`}; lanterns sit at ${r.lanternBlur.toFixed(1)} px and the skyline at ${r.skyBlur.toFixed(1)} px.`
@@ -1110,19 +1109,19 @@ function App() {
     },
     {
       n: "02", title: "subject",
-      lesson: "Find the one thing the picture is about, then make everything else support it. Focal length and framing decide how large she sits and how much street shares the frame with her.",
+      lesson: "Find the one thing the picture is about, then make everything else support it. Focal length and framing decide how large she sits and how much of the street stays in frame.",
       note: subjectNote,
       actions: [{ label: "show the street", run: showStreet }, { label: "melt the street", run: meltStreet }],
     },
     {
       n: "03", title: "focus",
-      lesson: "Focus is a choice about what matters. Depth of field narrows with a longer lens and a wider aperture; stopping down widens the crisp zone, but only where there is enough light to keep the frame exposed.",
+      lesson: "Focus is a choice about what matters. Depth of field narrows with a longer lens and a wider aperture; stopping down widens the crisp zone and costs light you win back with shutter speed or ISO.",
       note: focusNote,
       actions: [{ label: `rack focus → ${nextZone}`, run: () => focusZone(zone + 1) }],
     },
     {
       n: "04", title: "composition",
-      lesson: "Place the subject with intent. Here she sits on the left third, striding into the open right side; wide angles add context, long lenses remove it. A grid helps you check the balance of weight and empty space.",
+      lesson: "Where she stands matters. She sits on the left third with open street to her right; wide angles add context, long lenses strip it away. Turn on the grid to check the balance.",
       note: compNote,
       actions: [
         { label: i.fl === 1 ? "tighten to 85 mm" : "widen to 24 mm", run: widenOrTighten },
@@ -1131,13 +1130,13 @@ function App() {
     },
     {
       n: "05", title: "moment",
-      lesson: "A walker never stops. A fast shutter freezes a stride and a slow one lets it drag into a ghost, so shutter speed is also a decision about time. Raise ISO or open the aperture to buy that time back.",
+      lesson: "A fast shutter freezes her stride; a slow one drags it into a ghost. Shutter speed is a decision about time, and a longer exposure has to be paid for with a wider aperture or a higher ISO.",
       note: momentNote,
       actions: [{ label: "freeze her", run: freezeHer }, { label: "blur her", run: blurHer }],
     },
     {
       n: "06", title: "colour & tone",
-      lesson: "Colour carries mood before shape does. One crimson umbrella against cool blue buildings is enough. Keep highlights from clipping, shadows from clogging, and grain low enough that it reads as texture rather than noise.",
+      lesson: "Colour sets the mood: one crimson umbrella against cool blue buildings. Keep highlights from clipping, shadows from clogging, and grain low enough to read as texture rather than noise.",
       note: colourNote,
       actions: [{ label: ISOS[i.iso] > 100 ? "clean the grain" : "add some grain", run: grainAction }],
     },
@@ -1153,7 +1152,7 @@ function App() {
           <h1>See what every camera setting <br />does to the photograph.</h1>
         </div>
         <p className="pl-lede">
-          One blue-hour street, a full-frame camera and a pile of controls. <strong>Drag, wheel or shoot the photo</strong>, click a focus ring, scrub time, lock two settings and watch the third follow — every frame is rendered live as you move, and the guided tour shows it all off.
+          One blue-hour street, one full-frame camera. <strong>Drag or scroll the photo</strong>, click a focus ring, scrub time, or press tour. Lock two exposure settings and the third follows; every frame renders live.
         </p>
       </header>
 
@@ -1363,7 +1362,7 @@ function App() {
             <div className="pl-sechead">
               <span className="pl-lab">contact sheet</span>
               <span className="pl-film-right">
-                <span className="pl-sub">{captures.length ? `${captures.length} frame${captures.length > 1 ? "s" : ""} · click one to bring back its look and moment` : "press Space or the shutter to freeze this frame"}</span>
+                <span className="pl-sub">{captures.length ? `${captures.length} frame${captures.length > 1 ? "s" : ""} · click one to restore its settings and moment` : "press Space or the shutter to freeze this frame"}</span>
                 {captures.length > 0 && <button type="button" className="pl-filmclear" onClick={() => setCaptures([])}>clear</button>}
               </span>
             </div>
@@ -1390,7 +1389,6 @@ function App() {
           <section className="pl-psec">
             <div className="pl-sechead">
               <span className="pl-lab">recipes</span>
-              <span className="pl-sub">click a preview to load it</span>
             </div>
             <div className="pl-recipes">
               {RECIPES.map(rec => {
@@ -1419,7 +1417,6 @@ function App() {
           <section className="pl-psec">
             <div className="pl-sechead">
               <span className="pl-lab">the camera</span>
-              <span className="pl-sub">drag the photo or use the sliders</span>
             </div>
 
             <ControlRow
@@ -1431,7 +1428,6 @@ function App() {
             <div className="pl-trihead">
               <div className="pl-trihead-l">
                 <span className="pl-lab">exposure triangle</span>
-                <span className="pl-sub">lock two · the third follows</span>
               </div>
               <div className="pl-irisbox" title="Nine-blade aperture iris — watch it close as the f-number rises">
                 <Iris fstop={s.fstop} />
@@ -1475,7 +1471,6 @@ function App() {
           <section className="pl-psec">
             <div className="pl-sechead">
               <span className="pl-lab">focus on</span>
-              <span className="pl-sub">plane at {fmtM(r.focusDist)}</span>
             </div>
             <div className="pl-seg" role="group" aria-label="Focus target">
               {ZONES.map((z, zi) => (
@@ -1495,7 +1490,7 @@ function App() {
             <div className="pl-kicker"><i className="pl-mark" />the craft</div>
             <h2>What makes a good photo</h2>
           </div>
-          <p>Gear sets what is possible; these six decisions make the picture. Each card reads the live camera above, so its note changes as you move the controls — and the actions show what happens when you take a side.</p>
+          <p>Gear sets what is possible; these six choices make the picture. Each card reads the camera above and rewrites its note as you move, and the action buttons apply the idea to this frame.</p>
         </div>
 
         <div className="pl-cards">
@@ -1520,7 +1515,7 @@ function App() {
         </div>
 
         <div className="pl-closing">
-          <p>A good photo is not simply the sharpest or the brightest. <strong>It is a clear decision about what to show, what to leave out, and when to press the shutter.</strong> Every control above either sharpens that sentence or blurs it.</p>
+          <p>A good photo is not the sharpest or the brightest one. <strong>It is a clear decision about what to show, what to leave out, and when to press the shutter.</strong></p>
           <a className="pl-toplink" href="#top">back to top ↑</a>
         </div>
       </section>
@@ -1564,7 +1559,7 @@ function App() {
                 <h4>on the toolbars</h4>
                 <dl>
                   <dt>time in frame</dt><dd>scrub her walk to any moment; live plays it from there</dd>
-                  <dt>contact sheet</dt><dd>click a captured frame to bring back its settings and moment</dd>
+                  <dt>contact sheet</dt><dd>click a captured frame to restore its settings and moment</dd>
                   <dt>lock two</dt><dd>the third exposure control compensates when you move either locked one</dd>
                   <dt>depth strip</dt><dd>click a plane to rack focus</dd>
                   <dt>meter</dt><dd>click to balance; the histogram shows clipping</dd>

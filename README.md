@@ -2,63 +2,61 @@
 
 **See what every camera setting does to the photograph.**
 
-Light Lab is a standalone, interactive full-frame camera simulator. One blue-hour street scene is rendered live in WebAssembly; drag, scroll, shoot, scrub or tour through it and every frame is re-rendered as you move.
+Live: **https://mkmlman.github.io/light-lab/**
 
-![Light Lab preview](preview.png)
+An interactive full-frame camera simulator. One blue-hour street is rendered live in WebAssembly: change a setting and the photograph is redrawn as you move.
 
-## Run it
+![Light Lab](preview.png)
+
+## Run locally
 
 ```sh
 bun install
-bun run preview      # builds dist/ and serves it at http://127.0.0.1:4173
+bun run preview   # builds dist/ and serves http://127.0.0.1:4173
 ```
 
-`bun run build` writes the static site to `dist/` (open it through any static server; `fetch` of the wasm needs http, not `file://`). There is no backend and no runtime dependency beyond `react` / `react-dom`.
+`bun run build` writes the static site to `dist/`. Serve it over http (not `file://` — the wasm is fetched). There is no backend and no runtime dependency beyond React.
 
-## What you can play with
+## Controls
 
-**The camera**
+**On the photo**
 
-- **Drag the photo** — sideways zooms focal length (16–200 mm), up/down opens or closes the aperture. Hold **Shift** and drag for shutter, **Option/Alt** for ISO. Double-click balances exposure.
-- **Wheel over the photo** — zoom focal length; **Shift** aperture, **Option/Alt** ISO, **Ctrl/Cmd** shutter.
-- **Arrow keys** mirror the same gestures.
-- **Click a focus ring** on her, the lanterns or the skyline — on the frame or in the focus-plane strip — to rack focus.
-- **Lock two** of aperture / shutter / ISO: moving either locked control makes the third compensate to hold exposure. Lock all three and balance disables itself.
-- **Iris** next to the exposure triangle closes as the f-number rises; the **meter**, **histogram** and **clip %** update live.
+- Drag sideways for focal length (16–200 mm), up/down for aperture. Hold **Shift** for shutter, **Option/Alt** for ISO. Double-click balances exposure.
+- Wheel: focal length. **Shift** + wheel: aperture. **Option/Alt** + wheel: ISO. **Ctrl/Cmd** + wheel: shutter.
+- Arrow keys do the same as the drags.
+- Click a focus ring — her, the lanterns, the skyline — or a plane in the focus strip to rack focus.
+- **Lock two** of aperture, shutter and ISO: moving either locked control makes the third compensate to hold exposure. Lock all three and balance disables itself.
+- **Shutter** (button or Space) captures the frame into the contact sheet. Click a capture to restore its settings, focus and moment.
+- **Time in frame** scrubs her walk from 0 to 8 s. **Live walk** (L) plays from the scrubber position, with rain, lantern flicker and reflection sway on the same clock.
+- **Peaking** (P) outlines in-focus edges in red. **Compare** (C) wipes against a balanced 50 mm f/5.6 reference. **Thirds grid** (G), **reset** (R), **balance** (B).
+- **Recipes** (1–4): portrait, deep street, slow ghost, missed focus, each with a rendered preview.
+- **Tour** (T): eight captioned stops; any click or key stops it. **?** opens the cheat sheet, **Esc** closes it.
 
-**Shoot, scrub, tour**
-
-- **Shutter button or Space** — a curtain flash snaps, and the frame drops into a **contact sheet**. Click a captured frame to bring back its settings, focus and moment.
-- **Time in frame** — drag her walk to any moment (0–8 s). **Live walk (L)** plays from wherever the slider is and wraps at the end; rain, lantern flicker and reflection sway share the same clock. The "her" hotspot rides the walker and hides while she is off-frame.
-- **Focus peaking (P)** — outlines crisp in-focus edges in red, so you can watch the plane of focus move.
-- **Guided tour (T)** — eight captioned stops (recipes, focus, live walk). Any click, key or the tour button takes control back.
-- **Compare (C)** wipes against a balanced 50 mm f/5.6 reference.
-- **Recipes (1–4)** — portrait, deep street, slow ghost, missed focus — tween smoothly into place.
-- **Thirds grid (G)**, **reset (R)**, **balance (B)**, **cheat sheet (?)**, **Esc** closes the cheat sheet.
-
-**What makes a good photo** — six craft cards (light, subject, focus, composition, moment, colour & tone). Each one reads the live camera state into a "this frame" note and carries buttons that act on the scene.
-
-Everything respects `prefers-reduced-motion`, works from 360 px to widescreen, and has touch targets for phones.
+The six cards under **What makes a good photo** read the current camera state into a live "this frame" note and carry buttons that act on the scene. Reduced-motion preferences are respected, and the layout works from 360 px up.
 
 ## How it works
 
-- `app.tsx` / `lab.css` / `index.html` — the page (React 19, no framework beyond that).
-- `build.ts` — bundles the page with Bun into `dist/` and copies fonts and the wasm module.
-- `optics/` — the renderer and optics math, written in Blood (a self-hosting systems language): lens model, depth of field, exposure, blur discs, grain, motion smear, plus the scene renderer itself.
-- `wasm/photo.wasm` — the compiled optics module. `photo_render(out, len, bg, len, tmp, len, layer, len, focal_mm, fstop, shutter_s, iso, focus_zone, time_s)` draws a 720×480 frame and returns the clipped-pixel count; `photo_report(rep, 16, focal_mm, fstop, shutter_s, iso, focus_zone)` returns 16 floats used by the readouts and focus strip.
+| Path | What it is |
+| --- | --- |
+| `app.tsx`, `lab.css`, `index.html` | The page: React 19, no other UI libraries. |
+| `build.ts` | Bundles the page with Bun into `dist/`, copies fonts and wasm. |
+| `optics/` | Renderer and optics math in Blood (a self-hosting systems language): lens model, depth of field, exposure, blur, grain, motion smear, scene drawing. |
+| `wasm/photo.wasm` | Prebuilt 38.7 KiB module; no extra toolchain is needed to run the site. |
+| `fonts/` | OpenMono subsets (SIL OFL, see `fonts/OpenMono-OFL.txt`). |
 
-### Rebuilding the wasm
+`photo_render(out, len, bg, len, tmp, len, layer, len, focal_mm, fstop, shutter_s, iso, focus_zone, time_s)` draws a 720×480 frame into linear memory and returns the clipped-pixel count. `photo_report(rep, 16, focal_mm, fstop, shutter_s, iso, focus_zone)` fills 16 floats used by the readouts and the focus strip.
 
-You only need this if you change something under `optics/`. With the Blood compiler on `PATH`:
+### Changing the optics
+
+Only needed if you edit `optics/`. With a Blood compiler on `PATH`:
 
 ```sh
 cd optics
 blood build photo --cdylib --target wasm32-unknown-unknown -o ../wasm/photo.wasm
-blood test          # optics unit tests
-cd ..
-bun run build       # re-bundle with the fresh module
+blood test
+cd .. && bun run build
 ```
 
-## Fonts
+## Deploy
 
-The interface uses subsets of OpenMono (Anomaly, built on Iosevka by Renzhi Li) under the SIL Open Font License — see `fonts/OpenMono-OFL.txt`.
+Pushes to `main` build `dist/` on GitHub Actions and publish it to GitHub Pages (`.github/workflows/pages.yml`).
