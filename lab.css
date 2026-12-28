@@ -5,14 +5,11 @@
 
 :root {
   --bg: #08090b;
-  --panel: #0b0c0f;
   --line: rgba(255, 255, 255, 0.09);
-  --line2: rgba(255, 255, 255, 0.2);
   --ink: #eeeeee;
   --ink2: #9c9c9c;
   --ink3: #6c6c6c;
   --red: #ff3b52;
-  --red-soft: #ff6c7d;
   --mono: "OpenMono Kinky", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   --cond: "OpenMono Cond", "Arial Narrow", ui-sans-serif, sans-serif;
   color-scheme: dark;

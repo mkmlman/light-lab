@@ -98,9 +98,9 @@ const TONE_WORD = { ok: "balanced", over: "too bright", under: "too dark" } as c
 // Wasm optics module.
 
 type Report = {
-  fov: number; dist: number; focusDist: number; dofNear: number; dofFar: number; hyper: number
+  fov: number; dist: number; focusDist: number; dofNear: number; dofFar: number
   herBlur: number; lanternBlur: number; skyBlur: number; exposure: number; ev: number
-  motion: number; grain: number; dofSpan: number; subjectSharp: boolean; skyDist: number
+  motion: number; grain: number; dofSpan: number; skyDist: number
 }
 
 type PhotoWasm = {
@@ -151,16 +151,16 @@ function readReport(w: PhotoWasm, idx: Idx, zone: number): Report {
   w.report(s.focal, s.fstop, s.shutter, s.iso, zone)
   const f = new Float32Array(w.memory.buffer, w.rep, 16)
   return {
-    fov: f[0]!, dist: f[1]!, focusDist: f[2]!, dofNear: f[3]!, dofFar: f[4]!, hyper: f[5]!,
+    fov: f[0]!, dist: f[1]!, focusDist: f[2]!, dofNear: f[3]!, dofFar: f[4]!,
     herBlur: f[6]!, lanternBlur: f[7]!, skyBlur: f[8]!, exposure: f[9]!, ev: f[10]!,
-    motion: f[11]!, grain: f[12]!, dofSpan: f[13]!, subjectSharp: f[14]! > 0.5, skyDist: f[15]!,
+    motion: f[11]!, grain: f[12]!, dofSpan: f[13]!, skyDist: f[15]!,
   }
 }
 
 const PLACEHOLDER: Report = {
-  fov: 39.6, dist: 5.712, focusDist: 5.712, dofNear: 4.8, dofFar: 7.1, hyper: 29.8,
+  fov: 39.6, dist: 5.712, focusDist: 5.712, dofNear: 4.8, dofFar: 7.1,
   herBlur: 0, lanternBlur: 2.8, skyBlur: 2.3, exposure: 1.04, ev: 0.08,
-  motion: 1.75, grain: 0.042, dofSpan: 2.3, subjectSharp: true, skyDist: 55.712,
+  motion: 1.75, grain: 0.042, dofSpan: 2.3, skyDist: 55.712,
 }
 
 // ---------------------------------------------------------------------------
