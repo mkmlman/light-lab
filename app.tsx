@@ -545,7 +545,7 @@ type Capture = { id: number; url: string; idx: Idx; zone: number; time: number; 
 
 type DragState =
   | { kind: "split"; id: number }
-  | { kind: "gesture"; id: number; mode: "lens" | "sh" | "iso"; x0: number; y0: number; base: Idx; axis?: "x" | "y" }
+  | { kind: "gesture"; id: number; mode: "lens" | "sh" | "iso"; x0: number; y0: number; base: Idx; axis?: "x" | "y"; tap?: number }
 
 function App() {
   const [idx, setIdx] = useState<Idx>(DEFAULT_IDX)
@@ -584,6 +584,7 @@ function App() {
   const lastLiveRef = useRef(0)
   const lastStatsRef = useRef(0)
   const dragRef = useRef<DragState | null>(null)
+  const suppressClickRef = useRef(false)
   const clipRef = useRef(0)
   const hasFrameRef = useRef(false)
   const baseReadyRef = useRef(false)
@@ -1108,7 +1109,9 @@ function App() {
     }
   }, [touring])
 
-  // Wheel over the photo is a third hand: zoom, aperture, ISO or shutter.
+  // Modified scroll over the photo drives the lens; plain scroll always belongs
+  // to the page, so the photo never traps someone trying to read on.
+  // Pinch-to-zoom arrives as ctrlKey + wheel, which maps straight to focal length.
   useEffect(() => {
     const el = viewRef.current
     if (!el) return
@@ -1116,20 +1119,22 @@ function App() {
     let last = 0
     const onWheel = (e: WheelEvent) => {
       if (compareRef.current || helpRef.current) return
+      if (!(e.ctrlKey || e.metaKey || e.altKey || e.shiftKey)) { acc = 0; return }
       e.preventDefault()
       const now = performance.now()
       if (now - last > 260) acc = 0
       last = now
       const raw = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
+      // Trackpad pinch reports tiny deltas; give it a finer step so it feels direct.
+      const fine = e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey
       acc += raw * (e.deltaMode === 1 ? 32 : e.deltaMode === 2 ? 240 : 1)
-      const STEP = 90
+      const STEP = fine ? 36 : 80
       const steps = acc > 0 ? Math.floor(acc / STEP) : Math.ceil(acc / STEP)
       if (!steps) return
       acc -= steps * STEP
       const cur = idxRef.current
       if (e.altKey) change({ iso: cur.iso - steps })
-      else if (e.ctrlKey || e.metaKey) change({ sh: cur.sh + steps })
-      else if (e.shiftKey) change({ ap: cur.ap + steps })
+      else if (e.shiftKey) change({ sh: cur.sh + steps })
       else change({ fl: cur.fl - steps })
     }
     el.addEventListener("wheel", onWheel, { passive: false })
@@ -1202,9 +1207,10 @@ function App() {
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.pointerType === "mouse" && e.button !== 0) return
     const target = e.target as HTMLElement
-    if (target.closest("button, a, input")) return
+    if (target.closest("input, select, textarea, a")) return
     const el = e.currentTarget
     if (compareRef.current) {
+      if (target.closest("button")) return
       dragRef.current = { kind: "split", id: e.pointerId }
       setDragAxis(null)
       setDragging("split")
@@ -1213,11 +1219,23 @@ function App() {
       return
     }
     const mode: "lens" | "sh" | "iso" = e.shiftKey ? "sh" : e.altKey ? "iso" : "lens"
-    dragRef.current = { kind: "gesture", id: e.pointerId, mode, x0: e.clientX, y0: e.clientY, base: { ...idxRef.current } }
+    const ring = target.closest<HTMLElement>(".pl-hot")
+    const touch = e.pointerType !== "mouse"
+    dragRef.current = { kind: "gesture", id: e.pointerId, mode, x0: e.clientX, y0: e.clientY, base: { ...idxRef.current }, tap: ring ? Number(ring.dataset.zone) : undefined }
     tweenRef.current = null
-    setDragAxis(mode === "lens" ? null : "y")
-    setDragging(mode)
-    try { el.setPointerCapture(e.pointerId) } catch { /* ignore */ }
+    if (mode !== "lens") {
+      // Modified drags have no click meaning: grab straight away.
+      suppressClickRef.current = true
+      setDragAxis("y")
+      setDragging(mode)
+      try { el.setPointerCapture(e.pointerId) } catch { /* ignore */ }
+    } else if (touch) {
+      // Touch browsers only stream pointermove reliably once captured, so a
+      // finger grabs immediately; a tap on a focus ring is resolved on release.
+      try { el.setPointerCapture(e.pointerId) } catch { /* ignore */ }
+    }
+    // Mouse drags wait for a committed direction. That keeps clicks on the
+    // focus rings native while a drag can still start anywhere, rings included.
   }
 
   const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
@@ -1241,18 +1259,36 @@ function App() {
     // The first direction you commit to wins the gesture; no accidental drift.
     if (!d.axis) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return
-      d.axis = Math.abs(dx) >= Math.abs(dy) ? "x" : "y"
+      const horizontal = Math.abs(dx) >= Math.abs(dy)
+      if (e.pointerType !== "mouse" && !horizontal) {
+        // A finger moving vertically is scrolling the page, not stopping down.
+        dragRef.current = null
+        setDragging(null)
+        setDragAxis(null)
+        try { e.currentTarget.releasePointerCapture(e.pointerId) } catch { /* ignore */ }
+        return
+      }
+      d.axis = horizontal ? "x" : "y"
+      suppressClickRef.current = true
       setDragAxis(d.axis)
+      setDragging("lens")
+      try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* ignore */ }
     }
     if (d.axis === "x") change({ fl: b.fl + Math.round(dx / 48) })
     else change({ ap: b.ap - Math.round(dy / 34) })
   }
 
   const endPointer = (e: PointerEvent<HTMLDivElement>) => {
-    if (dragRef.current?.id === e.pointerId) {
+    const d = dragRef.current
+    if (d?.id === e.pointerId) {
       dragRef.current = null
       setDragging(null)
       setDragAxis(null)
+      if (d.kind === "gesture" && d.mode === "lens" && !d.axis && d.tap !== undefined && e.type === "pointerup") focusZone(d.tap)
+    }
+    if (suppressClickRef.current) {
+      // Let the post-drag click (if any) see the flag, then re-arm the rings.
+      window.setTimeout(() => { suppressClickRef.current = false }, 80)
     }
   }
 
@@ -1299,7 +1335,7 @@ function App() {
           <h1>See what every camera setting <br />does to the photograph.</h1>
         </div>
         <p className="pl-lede">
-          One blue-hour street, one full-frame camera. <strong>Drag or scroll the photo</strong>, click a focus ring, scrub time or start the tour. Lock two exposure settings and let the third follow — every frame renders live.
+          One blue-hour street, one full-frame camera. <strong>Drag the photo</strong>, pinch or ⌘-scroll to zoom, click a focus ring, scrub time or start the tour. Lock two exposure settings and let the third follow — every frame renders live.
         </p>
       </header>
 
@@ -1340,11 +1376,15 @@ function App() {
                       ref={name === "her" ? herHotRef : undefined}
                       type="button"
                       className="pl-hot"
+                      data-zone={zi}
                       style={{ left: `${left}%`, top: `${top}%` }}
                       aria-pressed={zone === zi}
                       aria-label={`Focus on ${name}`}
                       title={`Focus on ${name}`}
-                      onClick={() => focusZone(zi)}
+                      onClick={() => {
+                        if (suppressClickRef.current) return
+                        focusZone(zi)
+                      }}
                     >
                       <i aria-hidden="true" />
                       <b className="pl-hotbr" aria-hidden="true" />
@@ -1383,7 +1423,7 @@ function App() {
 
               {!compare && !dragging && tour === null && (
                 <div className="pl-hint" data-off={played ? "true" : "false"} aria-hidden="true">
-                  <span className="pl-hint-mouse">drag ↔ zoom · ↕ aperture · ⇧ shutter · ⌥ ISO · scroll to zoom</span>
+                  <span className="pl-hint-mouse">drag ↔ zoom · ↕ aperture · ⇧ shutter · ⌥ ISO · ⌘ scroll zoom</span>
                   <span className="pl-hint-touch">drag ↔ zoom · tap a focus point</span>
                 </div>
               )}
@@ -1658,7 +1698,7 @@ function App() {
                   <dt>drag ↕</dt><dd>aperture</dd>
                   <dt>⇧ + drag ↕</dt><dd>shutter</dd>
                   <dt>⌥ + drag ↕</dt><dd>ISO</dd>
-                  <dt>wheel</dt><dd>focal length · ⇧ aperture · ⌥ ISO · ⌃ shutter</dd>
+                  <dt>⌘ + scroll</dt><dd>zoom focal (or pinch) · ⇧ shutter · ⌥ ISO</dd>
                   <dt>double-click</dt><dd>balance exposure</dd>
                   <dt>click a ring</dt><dd>focus her · lanterns · skyline</dd>
                   <dt>inside compare</dt><dd>drag the split to wipe</dd>

@@ -114,6 +114,8 @@ button:focus-visible, a:focus-visible { outline: 1px solid var(--red); outline-o
 }
 .pl-view[data-compare="true"] { cursor: col-resize; }
 .pl-view[data-drag="sh"], .pl-view[data-drag="iso"], .pl-view[data-drag="lens"][data-axis="y"] { cursor: ns-resize; }
+/* touch-action is not inherited: state it on the elements a finger actually lands on. */
+.pl-frame, .pl-frame canvas, .pl-hot { touch-action: pan-y; }
 .pl-frame {
   position: relative;
   aspect-ratio: 3 / 2;
