@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent as ReactMouseEvent, type PointerEvent } from "react"
 import { createRoot } from "react-dom/client"
 
 declare const __PHOTO_REV__: string
@@ -97,7 +97,7 @@ const TONE_WORD = { ok: "balanced", over: "too bright", under: "too dark" } as c
 
 type Report = {
   fov: number; dist: number; focusDist: number; dofNear: number; dofFar: number
-  herBlur: number; lanternBlur: number; skyBlur: number; exposure: number; ev: number
+  herBlur: number; lanternBlur: number; skyBlur: number; ev: number
   motion: number; grain: number; dofSpan: number; skyDist: number
 }
 
@@ -150,15 +150,88 @@ function readReport(w: PhotoWasm, idx: Idx, zone: number): Report {
   const f = new Float32Array(w.memory.buffer, w.rep, 16)
   return {
     fov: f[0]!, dist: f[1]!, focusDist: f[2]!, dofNear: f[3]!, dofFar: f[4]!,
-    herBlur: f[6]!, lanternBlur: f[7]!, skyBlur: f[8]!, exposure: f[9]!, ev: f[10]!,
+    herBlur: f[6]!, lanternBlur: f[7]!, skyBlur: f[8]!, ev: f[10]!,
     motion: f[11]!, grain: f[12]!, dofSpan: f[13]!, skyDist: f[15]!,
   }
 }
 
 const PLACEHOLDER: Report = {
   fov: 39.6, dist: 5.712, focusDist: 5.712, dofNear: 4.8, dofFar: 7.1,
-  herBlur: 0, lanternBlur: 2.8, skyBlur: 2.3, exposure: 1.04, ev: 0.08,
+  herBlur: 0, lanternBlur: 2.8, skyBlur: 2.3, ev: 0.08,
   motion: 1.75, grain: 0.042, dofSpan: 2.3, skyDist: 55.712,
+}
+
+// ---------------------------------------------------------------------------
+// Tiny synthesized camera sounds (Web Audio; created only after a gesture).
+
+type SoundKind = "shutter" | "focus"
+let audioCtx: AudioContext | null = null
+let noiseBuf: AudioBuffer | null = null
+
+function audio(): AudioContext | null {
+  try {
+    if (!audioCtx) {
+      const Ctor = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
+      if (!Ctor) return null
+      audioCtx = new Ctor()
+    }
+    if (audioCtx.state === "suspended") audioCtx.resume().catch(() => {})
+    return audioCtx
+  } catch { return null }
+}
+
+function noise(ctx: AudioContext) {
+  if (!noiseBuf || noiseBuf.sampleRate !== ctx.sampleRate) {
+    noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.25), ctx.sampleRate)
+    const d = noiseBuf.getChannelData(0)
+    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1
+  }
+  return noiseBuf
+}
+
+/** A mechanical two-burst shutter clack and a soft autofocus blip. */
+function sfx(kind: SoundKind) {
+  const ctx = audio()
+  if (!ctx) return
+  try {
+    const t = ctx.currentTime + 0.005
+    const out = ctx.destination
+    if (kind === "shutter") {
+      const burst = (at: number, freq: number, peak: number, decay: number) => {
+        const src = ctx.createBufferSource()
+        src.buffer = noise(ctx)
+        const bp = ctx.createBiquadFilter()
+        bp.type = "bandpass"; bp.frequency.value = freq; bp.Q.value = 0.9
+        const g = ctx.createGain()
+        g.gain.setValueAtTime(0.0001, at)
+        g.gain.exponentialRampToValueAtTime(peak, at + 0.004)
+        g.gain.exponentialRampToValueAtTime(0.0001, at + decay)
+        src.connect(bp).connect(g).connect(out)
+        src.start(at); src.stop(at + decay + 0.02)
+      }
+      burst(t, 2400, 0.24, 0.05)
+      burst(t + 0.06, 1500, 0.16, 0.075)
+      const o = ctx.createOscillator()
+      o.type = "sine"
+      o.frequency.setValueAtTime(150, t)
+      o.frequency.exponentialRampToValueAtTime(68, t + 0.06)
+      const og = ctx.createGain()
+      og.gain.setValueAtTime(0.0001, t)
+      og.gain.exponentialRampToValueAtTime(0.1, t + 0.006)
+      og.gain.exponentialRampToValueAtTime(0.0001, t + 0.085)
+      o.connect(og).connect(out)
+      o.start(t); o.stop(t + 0.11)
+    } else {
+      const o = ctx.createOscillator()
+      o.type = "sine"; o.frequency.setValueAtTime(1568, t)
+      const g = ctx.createGain()
+      g.gain.setValueAtTime(0.0001, t)
+      g.gain.exponentialRampToValueAtTime(0.045, t + 0.008)
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.065)
+      o.connect(g).connect(out)
+      o.start(t); o.stop(t + 0.09)
+    }
+  } catch { /* sound is optional */ }
 }
 
 // ---------------------------------------------------------------------------
@@ -228,11 +301,50 @@ function HelpIcon() {
   )
 }
 
-// The aperture iris: nine blades closing as the f-number rises.
+function SoundIcon({ on }: { on: boolean }) {
+  return (
+    <svg width="13" height="12" viewBox="0 0 13 12" aria-hidden="true">
+      <path d="M1.2 4.3h2.3L6.4 1.6v8.8L3.5 7.7H1.2Z" fill="currentColor" />
+      {on
+        ? <><path d="M8.3 3.9a3 3 0 0 1 0 4.2" stroke="currentColor" fill="none" strokeLinecap="round" /><path d="M10 2.3a5.3 5.3 0 0 1 0 7.4" stroke="currentColor" fill="none" strokeLinecap="round" /></>
+        : <path d="M8.4 4.3 11.7 7.7M11.7 4.3 8.4 7.7" stroke="currentColor" fill="none" strokeLinecap="round" />}
+    </svg>
+  )
+}
+
+// The aperture iris: nine blades closing as the f-number rises. The blades
+// ease to each new stop instead of snapping, stepping in log2 stops.
 function Iris({ fstop }: { fstop: number }) {
+  const [shown, setShown] = useState(fstop)
+  const shownRef = useRef(fstop)
+  useEffect(() => {
+    const from = shownRef.current
+    if (from === fstop) return
+    if (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      shownRef.current = fstop
+      setShown(fstop)
+      return
+    }
+    let raf = 0
+    const t0 = performance.now()
+    const dur = 420
+    const a = Math.log2(from), b = Math.log2(fstop)
+    const step = (now: number) => {
+      const p = clamp((now - t0) / dur, 0, 1)
+      const e = 1 - Math.pow(1 - p, 3)
+      const v = Math.pow(2, a + (b - a) * e)
+      shownRef.current = v
+      setShown(v)
+      if (p < 1) raf = requestAnimationFrame(step)
+      else shownRef.current = fstop
+    }
+    raf = requestAnimationFrame(step)
+    return () => cancelAnimationFrame(raf)
+  }, [fstop])
+
   const R = 22
   const n = 9
-  const holeR = R * Math.max(0.07, Math.pow(1.4 / fstop, 0.66))
+  const holeR = R * Math.max(0.07, Math.pow(1.4 / shown, 0.66))
   const Rc = holeR / Math.cos(Math.PI / n)
   const spin = Math.PI / n - Math.PI / 2
   const verts = Array.from({ length: n }, (_, k) => {
@@ -378,18 +490,19 @@ type RowProps = {
   hi: string
   onChange: (i: number) => void
   lock?: { on: boolean; toggle: () => void }
+  follow?: boolean
 }
 
-function ControlRow({ label, name, value, index, count, lo, hi, onChange, lock }: RowProps) {
+function ControlRow({ label, name, value, index, count, lo, hi, onChange, lock, follow }: RowProps) {
   const pct = count > 1 ? (index / (count - 1)) * 100 : 0
   const style = { "--p": `${pct}%` } as CSSProperties
   return (
-    <div className="pl-row" data-locked={lock?.on ? "true" : "false"}>
+    <div className="pl-row" data-locked={lock?.on ? "true" : "false"} data-follow={follow ? "true" : undefined}>
       <div className="pl-rowtop">
-        <span className="pl-lab">{label}</span>
+        <span className="pl-lab">{label}{follow && <em className="pl-auto">auto</em>}</span>
         <div className="pl-rowval">
           <button type="button" className="pl-step" onClick={() => onChange(index - 1)} disabled={index <= 0} aria-label={`${name} one step down`}>−</button>
-          <output className="pl-val" aria-label={name}>{value}</output>
+          <output className="pl-val" key={value} aria-label={name}>{value}</output>
           <button type="button" className="pl-step" onClick={() => onChange(index + 1)} disabled={index >= count - 1} aria-label={`${name} one step up`}>+</button>
           {lock && (
             <button
@@ -432,7 +545,7 @@ type Capture = { id: number; url: string; idx: Idx; zone: number; time: number; 
 
 type DragState =
   | { kind: "split"; id: number }
-  | { kind: "gesture"; id: number; mode: "lens" | "sh" | "iso"; x0: number; y0: number; base: Idx }
+  | { kind: "gesture"; id: number; mode: "lens" | "sh" | "iso"; x0: number; y0: number; base: Idx; axis?: "x" | "y" }
 
 function App() {
   const [idx, setIdx] = useState<Idx>(DEFAULT_IDX)
@@ -452,6 +565,11 @@ function App() {
   const [flash, setFlash] = useState(0)
   const [tour, setTour] = useState<number | null>(null)
   const [help, setHelp] = useState(false)
+  const [sound, setSound] = useState(() => { try { return localStorage.getItem("light-lab:sound") !== "0" } catch { return true } })
+  const [played, setPlayed] = useState(false)
+  const [follow, setFollow] = useState<IdxKey | null>(null)
+  const [blink, setBlink] = useState(0)
+  const [dragAxis, setDragAxis] = useState<"x" | "y" | null>(null)
 
   const idxRef = useRef(idx)
   const zoneRef = useRef(zone)
@@ -488,6 +606,38 @@ function App() {
   const tourApiRef = useRef<TourApi | null>(null)
   const helpRef = useRef(false)
   const captureSeq = useRef(0)
+  const soundRef = useRef(sound)
+  soundRef.current = sound
+  const followTimer = useRef(0)
+  const pendingFlyRef = useRef<{ url: string; rect: DOMRect } | null>(null)
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null)
+  const helpBtnRef = useRef<HTMLButtonElement | null>(null)
+
+  // The on-photo hint retires after the first real interaction.
+  useEffect(() => {
+    if (played) return
+    const off = () => setPlayed(true)
+    window.addEventListener("pointerdown", off, { once: true, capture: true })
+    window.addEventListener("keydown", off, { once: true, capture: true })
+    window.addEventListener("wheel", off, { once: true, capture: true, passive: true })
+    return () => {
+      window.removeEventListener("pointerdown", off, { capture: true })
+      window.removeEventListener("keydown", off, { capture: true })
+      window.removeEventListener("wheel", off, { capture: true })
+    }
+  }, [played])
+
+  // Hold the background still while the cheat sheet is open.
+  useEffect(() => {
+    if (!help) return
+    const prev = document.body.style.overflow
+    document.body.style.overflow = "hidden"
+    closeBtnRef.current?.focus()
+    return () => {
+      document.body.style.overflow = prev
+      helpBtnRef.current?.focus()
+    }
+  }, [help])
 
   // Load the optics module once.
   useEffect(() => {
@@ -694,11 +844,32 @@ function App() {
     setLocks(next)
   }, [])
 
+  const markFollow = useCallback((k: IdxKey) => {
+    setFollow(k)
+    window.clearTimeout(followTimer.current)
+    followTimer.current = window.setTimeout(() => setFollow(null), 700)
+  }, [])
+
+  const startTween = useCallback((to: Idx, maxDur?: number) => {
+    const from = { ...idxRef.current }
+    if (sameIdx(from, to)) { tweenRef.current = null; return }
+    if (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      tweenRef.current = null
+      commitIdx(to)
+      return
+    }
+    const stops = Math.abs(to.fl - from.fl) + Math.abs(to.ap - from.ap) + Math.abs(to.sh - from.sh) + Math.abs(to.iso - from.iso)
+    const dur = clamp(260 + stops * 42, 300, 620)
+    tweenRef.current = { from, to: { ...to }, t0: performance.now(), dur: maxDur !== undefined ? Math.min(dur, maxDur) : dur }
+  }, [commitIdx])
+
   /** Change any setting. If two exposure controls are locked, moving either one
-   *  lets the third compensate to hold the same exposure. */
+   *  lets the third glide to hold the same exposure. */
   const change = useCallback((patch: Partial<Idx>) => {
-    tweenRef.current = null
-    const prev = idxRef.current
+    const pending = tweenRef.current
+    // While a compensated control is gliding, step from where it is headed so
+    // the exposure it holds stays exact through rapid changes.
+    const prev: Idx = pending ? { ...pending.to } : { ...idxRef.current }
     const next: Idx = { ...prev }
     if (patch.fl !== undefined) next.fl = clamp(Math.round(patch.fl), 0, FOCALS.length - 1)
     const changed: IdxKey[] = []
@@ -708,6 +879,10 @@ function App() {
       const v = clamp(Math.round(pv), 0, LENGTHS[k] - 1)
       if (v !== prev[k]) { next[k] = v; changed.push(k) }
     }
+    if (patch.fl === undefined && changed.length === 0) return
+
+    tweenRef.current = null
+    let followKey: IdxKey | null = null
     if (changed.length) {
       const lk = locksRef.current
       const lockedKeys = IDX_KEYS.filter(k => lk[k])
@@ -720,32 +895,34 @@ function App() {
           const d = Math.abs(evOf({ ...next, [free]: v }) - targetEv) + Math.abs(v - next[free]) * 0.001
           if (d < bestD) { bestD = d; bestV = v }
         }
-        next[free] = bestV
+        if (bestV !== prev[free]) { next[free] = bestV; followKey = free }
       }
     }
-    commitIdx(next)
-  }, [commitIdx])
+    if (followKey) {
+      // Move the locked control now; let the free one glide to its new stop.
+      commitIdx({ ...next, [followKey]: idxRef.current[followKey] })
+      markFollow(followKey)
+      startTween(next, 170)
+    } else {
+      commitIdx(next)
+    }
+  }, [commitIdx, markFollow, startTween])
 
   const balanceExposure = useCallback(() => {
-    tweenRef.current = null
-    commitIdx(balanceIdx(idxRef.current, locksRef.current))
-  }, [commitIdx])
+    startTween(balanceIdx(idxRef.current, locksRef.current), 520)
+  }, [startTween])
 
   const toggleLock = useCallback((k: IdxKey) => {
     setLocksBoth({ ...locksRef.current, [k]: !locksRef.current[k] })
   }, [setLocksBoth])
 
-  const startTween = useCallback((to: Idx) => {
-    const from = { ...idxRef.current }
-    if (sameIdx(from, to)) return
-    if (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      tweenRef.current = null
-      commitIdx(to)
-      return
-    }
-    const stops = Math.abs(to.fl - from.fl) + Math.abs(to.ap - from.ap) + Math.abs(to.sh - from.sh) + Math.abs(to.iso - from.iso)
-    tweenRef.current = { from, to: { ...to }, t0: performance.now(), dur: clamp(260 + stops * 42, 300, 620) }
-  }, [commitIdx])
+  const toggleSound = useCallback(() => {
+    const next = !soundRef.current
+    soundRef.current = next
+    setSound(next)
+    try { localStorage.setItem("light-lab:sound", next ? "1" : "0") } catch { /* ignore */ }
+    if (next) sfx("focus")
+  }, [])
 
   const loadRecipe = useCallback((rec: Recipe) => {
     setLocksBoth(NO_LOCKS)
@@ -791,26 +968,62 @@ function App() {
     dirtyRef.current = true
   }, [])
 
-  /** Freeze the current pixels into the contact sheet. */
+  /** Freeze the pixels into the contact sheet, then fly the print to its slot. */
   const takePhoto = useCallback(() => {
     const cur = curRef.current
     if (!cur || !hasFrameRef.current) return
+    const w = wasmRef.current
+    const at = { ...idxRef.current }
+    const z = zoneRef.current
+    const cap: Capture = {
+      id: ++captureSeq.current,
+      url: cur.toDataURL("image/jpeg", 0.78),
+      idx: at, zone: z, time: timeRef.current, exif: exifOf(at),
+      ev: w ? readReport(w, at, z).ev : 0,
+    }
+    if (soundRef.current) sfx("shutter")
     setFlash(f => f + 1)
     const snap = () => {
-      const w = wasmRef.current
-      const at = { ...idxRef.current }
-      const z = zoneRef.current
-      const cap: Capture = {
-        id: ++captureSeq.current,
-        url: cur.toDataURL("image/jpeg", 0.78),
-        idx: at, zone: z, time: timeRef.current, exif: exifOf(at),
-        ev: w ? readReport(w, at, z).ev : 0,
-      }
+      const rect = canvasRef.current?.getBoundingClientRect()
+      if (rect) pendingFlyRef.current = { url: cap.url, rect }
       setCaptures(list => [cap, ...list].slice(0, 10))
     }
     if (typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches) snap()
-    else window.setTimeout(snap, 175)
+    else window.setTimeout(snap, 170)
   }, [])
+
+  // Once the contact sheet updates, a copy of the new print glides from the
+  // viewfinder down into its thumbnail slot.
+  useLayoutEffect(() => {
+    const fly = pendingFlyRef.current
+    pendingFlyRef.current = null
+    const reduced = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches
+    if (!fly || reduced || typeof document === "undefined") return
+    const img = document.querySelector<HTMLImageElement>(".pl-strip .pl-shot img")
+    if (!img) return
+    const from = fly.rect
+    const to = img.getBoundingClientRect()
+    if (to.width < 1 || from.width < 1) return
+    const clone = document.createElement("img")
+    clone.src = fly.url
+    clone.alt = ""
+    clone.style.cssText = `position:fixed;left:${from.left}px;top:${from.top}px;width:${from.width}px;height:${from.height}px;object-fit:cover;z-index:90;pointer-events:none;box-shadow:0 22px 60px -14px rgba(0,0,0,.8),0 0 0 1px rgba(255,255,255,.22);will-change:left,top,width,height;`
+    document.body.appendChild(clone)
+    const shot = img.closest<HTMLElement>(".pl-shot")
+    if (shot) shot.style.opacity = "0"
+    const done = () => { clone.remove(); if (shot) shot.style.opacity = "" }
+    try {
+      const anim = clone.animate(
+        [
+          { left: `${from.left}px`, top: `${from.top}px`, width: `${from.width}px`, height: `${from.height}px` },
+          { left: `${to.left}px`, top: `${to.top}px`, width: `${to.width}px`, height: `${to.height}px` },
+        ],
+        { duration: 460, easing: "cubic-bezier(.2,.85,.25,1)" },
+      )
+      anim.addEventListener("finish", done)
+      anim.addEventListener("cancel", done)
+    } catch { done() }
+  }, [captures])
 
   /** Click a contact-sheet frame to travel back to its settings and moment. */
   const restoreCapture = useCallback((c: Capture) => {
@@ -820,9 +1033,9 @@ function App() {
     }
     setLocksBoth(NO_LOCKS)
     setZoneSafe(c.zone)
-    timeRef.current = c.time
-    syncMoment(c.time)
+    if (timeRef.current !== c.time) { timeRef.current = c.time; syncMoment(c.time) }
     startTween(c.idx)
+    if (!(typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches)) setBlink(b => b + 1)
     dirtyRef.current = true
   }, [setLocksBoth, setZoneSafe, startTween, syncMoment])
 
@@ -837,7 +1050,10 @@ function App() {
   }, [])
 
   const focusZone = useCallback((z: number) => {
-    setZoneSafe(((z % 3) + 3) % 3)
+    const next = ((z % 3) + 3) % 3
+    if (next === zoneRef.current) return
+    if (soundRef.current) sfx("focus")
+    setZoneSafe(next)
   }, [setZoneSafe])
 
   const resetAll = useCallback(() => {
@@ -845,14 +1061,12 @@ function App() {
       liveRef.current = false
       setLive(false)
     }
-    tweenRef.current = null
     setLocksBoth(NO_LOCKS)
     setZoneSafe(0)
-    timeRef.current = 0
-    syncMoment(0)
-    commitIdx(DEFAULT_IDX)
+    if (timeRef.current !== 0) { timeRef.current = 0; syncMoment(0) }
+    startTween(DEFAULT_IDX, 220)
     dirtyRef.current = true
-  }, [commitIdx, setLocksBoth, setZoneSafe, syncMoment])
+  }, [setLocksBoth, setZoneSafe, syncMoment, startTween])
 
   // Guided tour plumbing: the current step runs once, then advances on a timer.
   tourRef.current = tour
@@ -923,8 +1137,8 @@ function App() {
   }, [change])
 
   // Keyboard shortcuts.
-  const keysRef = useRef({ live: toggleLive, compare: toggleCompare, balance: balanceExposure, recipe: loadRecipe, shoot: takePhoto, peak: togglePeaking, tour: toggleTour, reset: resetAll, change })
-  keysRef.current = { live: toggleLive, compare: toggleCompare, balance: balanceExposure, recipe: loadRecipe, shoot: takePhoto, peak: togglePeaking, tour: toggleTour, reset: resetAll, change }
+  const keysRef = useRef({ live: toggleLive, compare: toggleCompare, balance: balanceExposure, recipe: loadRecipe, shoot: takePhoto, peak: togglePeaking, tour: toggleTour, reset: resetAll, change, sound: toggleSound })
+  keysRef.current = { live: toggleLive, compare: toggleCompare, balance: balanceExposure, recipe: loadRecipe, shoot: takePhoto, peak: togglePeaking, tour: toggleTour, reset: resetAll, change, sound: toggleSound }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const k = e.key.toLowerCase()
@@ -964,6 +1178,7 @@ function App() {
       else if (k === "t") { e.preventDefault(); keysRef.current.tour() }
       else if (k === "r") { e.preventDefault(); keysRef.current.reset() }
       else if (k === "b") { e.preventDefault(); keysRef.current.balance() }
+      else if (k === "m") { e.preventDefault(); keysRef.current.sound() }
       else if (k >= "1" && k <= "4") {
         e.preventDefault()
         const rec = RECIPES[Number(k) - 1]
@@ -991,6 +1206,7 @@ function App() {
     const el = e.currentTarget
     if (compareRef.current) {
       dragRef.current = { kind: "split", id: e.pointerId }
+      setDragAxis(null)
       setDragging("split")
       try { el.setPointerCapture(e.pointerId) } catch { /* ignore */ }
       moveSplit(e.clientX, el)
@@ -999,6 +1215,7 @@ function App() {
     const mode: "lens" | "sh" | "iso" = e.shiftKey ? "sh" : e.altKey ? "iso" : "lens"
     dragRef.current = { kind: "gesture", id: e.pointerId, mode, x0: e.clientX, y0: e.clientY, base: { ...idxRef.current } }
     tweenRef.current = null
+    setDragAxis(mode === "lens" ? null : "y")
     setDragging(mode)
     try { el.setPointerCapture(e.pointerId) } catch { /* ignore */ }
   }
@@ -1012,17 +1229,30 @@ function App() {
     }
     const dx = e.clientX - d.x0
     const dy = e.clientY - d.y0
-    if (Math.abs(dx) + Math.abs(dy) < 2) return
     const b = d.base
-    if (d.mode === "sh") change({ sh: b.sh - Math.round(dy / 30) })
-    else if (d.mode === "iso") change({ iso: b.iso - Math.round(dy / 30) })
-    else change({ fl: b.fl + Math.round(dx / 64), ap: b.ap - Math.round(dy / 36) })
+    if (d.mode === "sh") {
+      if (Math.abs(dy) >= 3) change({ sh: b.sh - Math.round(dy / 28) })
+      return
+    }
+    if (d.mode === "iso") {
+      if (Math.abs(dy) >= 3) change({ iso: b.iso - Math.round(dy / 28) })
+      return
+    }
+    // The first direction you commit to wins the gesture; no accidental drift.
+    if (!d.axis) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return
+      d.axis = Math.abs(dx) >= Math.abs(dy) ? "x" : "y"
+      setDragAxis(d.axis)
+    }
+    if (d.axis === "x") change({ fl: b.fl + Math.round(dx / 48) })
+    else change({ ap: b.ap - Math.round(dy / 34) })
   }
 
   const endPointer = (e: PointerEvent<HTMLDivElement>) => {
     if (dragRef.current?.id === e.pointerId) {
       dragRef.current = null
       setDragging(null)
+      setDragAxis(null)
     }
   }
 
@@ -1053,7 +1283,13 @@ function App() {
   const needle = clamp((r.ev + 3) / 6, 0, 1)
   const maxBlur = Math.max(r.herBlur, r.lanternBlur, r.skyBlur)
 
-  const dragLabel = dragging === "lens" ? `${FOCALS[i.fl]} mm · ${APER_LABELS[i.ap]}` : dragging === "sh" ? SHUTTER_LABELS[i.sh]! : dragging === "iso" ? `ISO ${ISOS[i.iso]}` : dragging === "split" ? "drag ↔ compare" : ""
+  const hudMode: IdxKey | "fl" | "split" | null = dragging === "split" ? "split" : dragging === "lens" ? (dragAxis === "y" ? "ap" : "fl") : dragging
+  let hud: { label: string; value: string; ticks: number; on: number; alt: string } | null = null
+  if (hudMode === "fl") hud = { label: "focal length", value: `${FOCALS[i.fl]} mm`, ticks: FOCALS.length, on: i.fl, alt: "drag ↕ for aperture" }
+  else if (hudMode === "ap") hud = { label: "aperture", value: APER_LABELS[i.ap]!, ticks: APERS.length, on: i.ap, alt: "drag ↔ for focal length" }
+  else if (hudMode === "sh") hud = { label: "shutter", value: SHUTTER_LABELS[i.sh]!, ticks: SHUTTERS.length, on: i.sh, alt: "drag ↕" }
+  else if (hudMode === "iso") hud = { label: "ISO", value: `ISO ${ISOS[i.iso]}`, ticks: ISOS.length, on: i.iso, alt: "drag ↕" }
+  else if (hudMode === "split") hud = { label: "compare", value: "⇄ wipe", ticks: 0, on: 0, alt: "drag the split" }
 
   return (
     <div className="pl" id="top">
@@ -1063,7 +1299,7 @@ function App() {
           <h1>See what every camera setting <br />does to the photograph.</h1>
         </div>
         <p className="pl-lede">
-          One blue-hour street, one full-frame camera. <strong>Drag or scroll the photo</strong>, click a focus ring, scrub time, or press tour. Lock two exposure settings and the third follows; every frame renders live.
+          One blue-hour street, one full-frame camera. <strong>Drag or scroll the photo</strong>, click a focus ring, scrub time or start the tour. Lock two exposure settings and let the third follow — every frame renders live.
         </p>
       </header>
 
@@ -1078,6 +1314,7 @@ function App() {
             data-peaking={peaking ? "true" : "false"}
             data-tour={tour !== null ? "true" : undefined}
             data-drag={dragging ?? undefined}
+            data-axis={dragAxis ?? undefined}
             onPointerDown={onPointerDown}
             onPointerMove={onPointerMove}
             onPointerUp={endPointer}
@@ -1110,6 +1347,7 @@ function App() {
                       onClick={() => focusZone(zi)}
                     >
                       <i aria-hidden="true" />
+                      <b className="pl-hotbr" aria-hidden="true" />
                       <span>{name}</span>
                     </button>
                   ))}
@@ -1130,11 +1368,22 @@ function App() {
                 </>
               )}
 
-              {dragging && dragging !== "split" && <div className="pl-dragtag">{dragLabel}</div>}
+              {hud && (
+                <div className="pl-hud" key={hudMode} aria-hidden="true">
+                  <span className="pl-hud-label">{hud.label}</span>
+                  <b className="pl-hud-val" key={hud.value}>{hud.value}</b>
+                  {hud.ticks > 0 && (
+                    <span className="pl-hud-ticks">
+                      {Array.from({ length: hud.ticks }, (_, k) => <i key={k} data-on={k === hud.on ? "1" : "0"} />)}
+                    </span>
+                  )}
+                  <span className="pl-hud-alt">{hud.alt}</span>
+                </div>
+              )}
 
               {!compare && !dragging && tour === null && (
-                <div className="pl-hint" aria-hidden="true">
-                  <span className="pl-hint-mouse">drag ↔ zoom · ↕ aperture · ⇧ shutter · ⌥ ISO · wheel zoom · double-click balance</span>
+                <div className="pl-hint" data-off={played ? "true" : "false"} aria-hidden="true">
+                  <span className="pl-hint-mouse">drag ↔ zoom · ↕ aperture · ⇧ shutter · ⌥ ISO · scroll to zoom</span>
                   <span className="pl-hint-touch">drag ↔ zoom · tap a focus point</span>
                 </div>
               )}
@@ -1151,6 +1400,7 @@ function App() {
               )}
 
               {flash > 0 && <div key={flash} className="pl-curtain" aria-hidden="true" onAnimationEnd={() => setFlash(0)} />}
+              {blink > 0 && <div key={blink} className="pl-blink" aria-hidden="true" onAnimationEnd={() => setBlink(0)} />}
 
               <div className="pl-veil" data-err={err ? "true" : undefined}>
                 {err ? err : "loading optics"}
@@ -1172,7 +1422,7 @@ function App() {
               <PeakIcon />peaking
             </button>
             <button type="button" className="pl-tbtn" aria-pressed={grid} onClick={() => setGrid(g => !g)} aria-keyshortcuts="G" title="Rule-of-thirds grid (G)">
-              <GridIcon />thirds grid
+              <GridIcon />grid
             </button>
             <button type="button" className="pl-tbtn" data-tour-btn="" aria-pressed={tour !== null} onClick={toggleTour} aria-keyshortcuts="T" title="Guided tour (T) — any click or key stops it">
               <TourIcon on={tour !== null} />{tour !== null ? "stop tour" : "tour"}
@@ -1181,7 +1431,18 @@ function App() {
               <ResetIcon />reset
             </button>
             <span className="pl-spacer" />
-            <button type="button" className="pl-tbtn pl-tbtn-help" onClick={() => setHelp(h => !h)} aria-keyshortcuts="?" title="Every gesture and shortcut (?)" aria-label="Every gesture and shortcut">
+            <button
+              type="button"
+              className="pl-tbtn pl-tbtn-icon"
+              data-on={sound ? "true" : "false"}
+              onClick={toggleSound}
+              aria-keyshortcuts="M"
+              title={`Sound ${sound ? "on" : "off"} (M)`}
+              aria-label={`Sound ${sound ? "on" : "off"}`}
+            >
+              <SoundIcon on={sound} />
+            </button>
+            <button ref={helpBtnRef} type="button" className="pl-tbtn pl-tbtn-icon" onClick={() => setHelp(h => !h)} aria-keyshortcuts="?" title="Every gesture and shortcut (?)" aria-label="Every gesture and shortcut">
               <HelpIcon />
             </button>
           </div>
@@ -1262,11 +1523,6 @@ function App() {
             </div>
           </div>
 
-          <div className="pl-formulas" aria-hidden="true">
-            <p>blur circle c = (f² / N) · |d − s| / (d · (s − f)) <span>→ skyline {r.skyBlur.toFixed(1)} px</span></p>
-            <p>exposure E = (ISO / 100) · t · 2⁶ / N² <span>→ {r.exposure.toFixed(2)}× ({evText})</span></p>
-          </div>
-
           <DepthStrip r={r} zone={zone} onZone={focusZone} />
 
           <div className="pl-film">
@@ -1302,7 +1558,7 @@ function App() {
               <span className="pl-lab">recipes</span>
             </div>
             <div className="pl-recipes">
-              {RECIPES.map(rec => {
+              {RECIPES.map((rec, ri) => {
                 const active = sameIdx(rec.idx, idx) && rec.zone === zone
                 return (
                   <button
@@ -1310,10 +1566,12 @@ function App() {
                     type="button"
                     className="pl-recipe"
                     aria-pressed={active}
+                    aria-keyshortcuts={String(ri + 1)}
                     onClick={() => loadRecipe(rec)}
                   >
                     <span className="pl-thumb">
                       <canvas ref={el => { thumbRefs.current[rec.id] = el }} width={W} height={H} aria-hidden="true" />
+                      <kbd className="pl-rkey" aria-hidden="true">{ri + 1}</kbd>
                     </span>
                     <span className="pl-rtext">
                       <span className="pl-rname">{rec.name}<i aria-hidden="true" /></span>
@@ -1351,18 +1609,21 @@ function App() {
               index={i.ap} count={APERS.length} lo="f/1.4" hi="f/22"
               onChange={v => change({ ap: v })}
               lock={{ on: locks.ap, toggle: () => toggleLock("ap") }}
+              follow={follow === "ap"}
             />
             <ControlRow
               label="shutter" name="shutter" value={SHUTTER_LABELS[i.sh]!}
               index={i.sh} count={SHUTTERS.length} lo="1/2000 s" hi="1 s"
               onChange={v => change({ sh: v })}
               lock={{ on: locks.sh, toggle: () => toggleLock("sh") }}
+              follow={follow === "sh"}
             />
             <ControlRow
               label="ISO" name="ISO" value={`ISO ${ISOS[i.iso]}`}
               index={i.iso} count={ISOS.length} lo="100" hi="25600"
               onChange={v => change({ iso: v })}
               lock={{ on: locks.iso, toggle: () => toggleLock("iso") }}
+              follow={follow === "iso"}
             />
 
             <p className="pl-trinote" data-on={locksOn.length === 2 ? "true" : undefined}>{lockNote}</p>
@@ -1379,19 +1640,6 @@ function App() {
             </button>
           </section>
 
-          <section className="pl-psec">
-            <div className="pl-sechead">
-              <span className="pl-lab">focus on</span>
-            </div>
-            <div className="pl-seg" role="group" aria-label="Focus target">
-              {ZONES.map((z, zi) => (
-                <button key={z} type="button" aria-pressed={zone === zi} onClick={() => focusZone(zi)}>{z}</button>
-              ))}
-            </div>
-            <p className="pl-fnote">
-              She stands {r.dist.toFixed(1)} m from the camera, the lanterns {(r.dist + 18).toFixed(0)} m and the skyline {r.skyDist.toFixed(0)} m. Focus decides which plane stays crisp.
-            </p>
-          </section>
         </aside>
       </div>
 
@@ -1400,7 +1648,7 @@ function App() {
           <div className="pl-sheet">
             <div className="pl-sheethead">
               <span className="pl-kicker"><i className="pl-mark" />cheat sheet</span>
-              <button type="button" className="pl-x" onClick={() => setHelp(false)} aria-label="Close cheat sheet">×</button>
+              <button ref={closeBtnRef} type="button" className="pl-x" onClick={() => setHelp(false)} aria-label="Close cheat sheet">×</button>
             </div>
             <div className="pl-sheetgrid">
               <div className="pl-sheetcol">
@@ -1424,6 +1672,7 @@ function App() {
                   <dt><kbd>C</kbd> <kbd>G</kbd> <kbd>P</kbd></dt><dd>compare · grid · peaking</dd>
                   <dt><kbd>T</kbd> <kbd>R</kbd></dt><dd>guided tour · reset</dd>
                   <dt><kbd>B</kbd></dt><dd>balance exposure</dd>
+                  <dt><kbd>M</kbd></dt><dd>sound on / off</dd>
                   <dt><kbd>←</kbd> <kbd>→</kbd></dt><dd>focal length</dd>
                   <dt><kbd>↑</kbd> <kbd>↓</kbd></dt><dd>aperture · with ⇧ shutter · with ⌥ ISO</dd>
                   <dt><kbd>1</kbd>–<kbd>4</kbd></dt><dd>recipes</dd>
