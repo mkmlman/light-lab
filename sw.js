@@ -1,6 +1,6 @@
 // Light Lab service worker: keeps the lab usable offline after the first visit.
-// __PHOTO_REV__ is replaced at build time with the wasm content hash, so each
-// deploy gets a fresh cache and older ones are dropped on activate.
+// __PHOTO_REV__ is replaced at build time with a hash of the whole build, so
+// each deploy gets a fresh cache/worker and older caches drop on activate.
 const REV = "__PHOTO_REV__"
 const CACHE = "light-lab-" + REV
 const CORE = [
@@ -9,6 +9,9 @@ const CORE = [
   "./app.js",
   "./lab.css",
   "./icon.svg",
+  "./icon-192.png",
+  "./icon-512.png",
+  "./manifest.webmanifest",
   "./fonts/openmono-kinky-400.woff2",
   "./fonts/openmono-brand-700.woff2",
   "./fonts/openmono-cond-500.woff2",

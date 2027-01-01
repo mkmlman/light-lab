@@ -32,6 +32,9 @@ for (const font of ["openmono-kinky-400.woff2", "openmono-brand-700.woff2", "ope
 }
 await cp(root + "lab.css", out + "/lab.css")
 await cp(root + "icon.svg", out + "/icon.svg")
+await cp(root + "icon-192.png", out + "/icon-192.png")
+await cp(root + "icon-512.png", out + "/icon-512.png")
+await cp(root + "manifest.webmanifest", out + "/manifest.webmanifest")
 await cp(root + "preview.jpg", out + "/preview.jpg")
 
 // Inject the content hash into the HTML preload and the service worker cache name.
@@ -40,7 +43,12 @@ const html = (await readFile(root + "index.html", "utf8")).replace(
   `<link rel="preload" href="./photo.wasm?v=${rev}" as="fetch" crossorigin>`,
 )
 await Bun.write(out + "/index.html", html)
-const sw = (await readFile(root + "sw.js", "utf8")).replaceAll("__PHOTO_REV__", rev)
+// The service worker's cache version covers the whole build, not just the wasm,
+// so every deploy ships a fresh worker and cache (and can offer the reload toast).
+const bundle = await Bun.file(out + "/app.js").text()
+const css = await readFile(root + "lab.css", "utf8")
+const swRev = Bun.hash(wasm + bundle + css).toString(36)
+const sw = (await readFile(root + "sw.js", "utf8")).replaceAll("__PHOTO_REV__", swRev)
 await Bun.write(out + "/sw.js", sw)
 
-console.log(`built light-lab -> ${out} (photo.wasm ${(wasm.byteLength / 1024).toFixed(1)} KiB, rev ${rev})`)
+console.log(`built light-lab -> ${out} (photo.wasm ${(wasm.byteLength / 1024).toFixed(1)} KiB, rev ${swRev})`)
